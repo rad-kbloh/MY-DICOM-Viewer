@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: #1a1d22;
+  overflow: hidden;
+  font-family: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+::-webkit-scrollbar-track {
+  background: #1f2329;
+}
+::-webkit-scrollbar-thumb {
+  background: #4a5260;
+  border-radius: 5px;
+  border: 2px solid #1f2329;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #5d6778;
+}
+
+select option {
+  background: #1f2329;
+  color: #e5e7eb;
+}
+
+input[type="range"] {
+  height: 4px;
+}
+
+canvas {
+  outline: none;
+}
+
+/* Touch screens: the MPR / VRT control bars get finger-sized targets. */
+@media (pointer: coarse) {
+  .touch-bar button,
+  .touch-bar select {
+    min-height: 40px;
+  }
+  .touch-bar input[type="range"] {
+    height: 28px;
+  }
+  .touch-bar input[type="checkbox"] {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+/* Touch screens: the VRT settings panel gets finger-sized controls (curve handles keep their own size). */
+@media (pointer: coarse) {
+  .touch-panel select,
+  .touch-panel button:not([data-vrt-point]) {
+    min-height: 40px;
+  }
+  .touch-panel input[type="range"] {
+    height: 28px;
+  }
+  .touch-panel input[type="checkbox"] {
+    width: 20px;
+    height: 20px;
+  }
+}

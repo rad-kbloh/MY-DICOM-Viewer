@@ -1,2 +1,285 @@
-# MY-DICOM-Viewer
-MY DICOM Viewer
+# WebDICOM Viewer — packaging & distribution
+
+A complete DICOM viewer that ships as **one HTML file**. There is no server-side code,
+no database and no external assets: JavaScript, CSS and the demo study generator are all
+inlined into `dist/index.html`.
+
+---
+
+## 0. Download the ready-made app (no build needed)
+
+**`WebDICOM-Viewer.html`** in the project root is the already-built application.
+Download that one file and open it in any browser — nothing to install, no Node.js
+required, works offline.
+
+If your download gives you the project as a ZIP, unzip it and open
+`WebDICOM-Viewer.html` (ignore everything else — `src/`, `node_modules/` and
+`dist/` are only needed to modify or rebuild the app).
+
+`dist/index.html` is the same bytes produced by the build; the root-level copy exists
+only so the file is easy to find and download.
+
+## 1. Build the package
+
+Only needed if you change the source:
+
+```bash
+npm install      # first time only
+npm run build
+cp dist/index.html WebDICOM-Viewer.html   # refresh the root copy
+```
+
+Output:
+
+```
+dist/index.html           940 KB  (270 KB gzipped)   ← build output
+WebDICOM-Viewer.html      940 KB                     ← identical copy for download
+```
+
+Or run `./build-package.sh`, which builds, refreshes the root copy and re-creates
+`webdicom-viewer.zip`.
+
+`vite.config.ts` uses `vite-plugin-singlefile`, so the build already produces a single
+self-contained file. Nothing else has to be configured. Verified properties:
+
+| check | result |
+| --- | --- |
+| external `<script src>` / `<link href>` | none — both inlined |
+| external network requests at runtime | **0** |
+| works when double-clicked (`file://`) | yes |
+| works served from a domain root | yes |
+| works served from a sub-path (`/a/b/index.html`) | yes |
+| runtime errors on boot | none |
+
+## 2. Open it
+
+**Option A — just open the file.** Copy `dist/index.html` anywhere (USB stick, desktop,
+email attachment) and double-click it. No install, no internet connection needed.
+
+**Option B — serve it** (recommended, see §4 for why):
+
+```bash
+python3 -m http.server 8000          # then http://localhost:8000/
+npx serve dist                        # or any static file server
+```
+
+nginx / Docker example:
+
+```nginx
+location / { root /var/www/webdicom; try_files $uri /index.html; }
+```
+
+```bash
+docker run --rm -p 8080:80 -v "$PWD/dist:/usr/share/nginx/html:ro" nginx:alpine
+```
+
+## 3. Distribute it
+
+* **Single file** — rename it, e.g. `WebDICOM-Viewer-1.0.html`, and send it.
+* **Archive** — `webdicom-viewer.zip` in this folder contains the viewer plus the
+  optional DIMSE bridge (`server/`) and this README.
+* **Intranet share / USB** — put the HTML on a file share; it runs from anywhere.
+* Rebuild after any source change; the file is deterministic (no CDN, no hash in the name).
+
+Optional desktop wrapper: point **Electron** or **Tauri** at `dist/index.html` as the
+renderer entry to get a windowed app with a native file dialog. Everything else in this
+README still applies.
+
+## 4. When you must serve it instead of double-clicking
+
+| feature | `file://` (double-click) | served over `http://` |
+| --- | --- | --- |
+| viewing local DICOM, measurements, MPR, export PNG | works | works |
+| settings persistence (localStorage) | may be cleared on reload (opaque origin) | persists |
+| copy to clipboard | often denied by the browser | works |
+| Query / Send (DICOMweb) | server must allow `Origin: null` → `Access-Control-Allow-Origin: *` | normal CORS |
+| HTTPS page → HTTP PACS | blocked as mixed content | n/a |
+
+So: double-click for offline reading, serve over `http://localhost` when you use
+**Query / Retrieve / Send** or want settings to stick.
+
+DICOMweb details, CORS headers and the DIMSE bridge are documented in
+[`server/README.md`](server/README.md).
+
+## Toolbar layout
+
+The toolbar is a row of seven **collapsible groups**. Each group shows its buttons when open
+and collapses to a single label — `File`, `Tools`, `Image`, `Transform`, `Series`,
+`3D · Compare`, `App` — when closed; click the label to expand it and the chevron at the end
+of an open group to collapse it again. The old caption row is gone.
+
+| Group | Buttons |
+| --- | --- |
+| **File** | Open ▾ (files, folder, sample, close) · Study ▾ (query & retrieve, send, edit patient identity) · Export ▾ (PNG, JPEG, clipboard, video) |
+| **Tools** | Window · Scroll · Zoom · Pan · Magnify · **│** · Length · Angle ▾ (angle, Cobb) · ROI ▾ (ellipse, rectangle, polygon, pencil) · Annotate ▾ (probe, text, arrow) · Clear · **│** · Mouse ▾ (assign buttons / wheel) |
+| **Image** | Presets ▾ · Invert · Color ▾ · **│** · Overlay ▾ (text overlay, ruler, markers) · Tags |
+| **Transform** | Rotate (drag tool) · Transform ▾ (flip H/V, rotate 90° left/right, 180°, reset) · Reset |
+| **Series** | Cine ▾ · Sync ▾ |
+| **3D · Compare** | MPR · VRT · **DSA ▾** (click = on / off; arrow = mask choice and pixel shift) · Compare ▾ (PET-CT fusion, pre/post-contrast subtraction) |
+| **App** | Browser · Layout ▾ · Full screen · Settings · Help |
+
+A small **triangle at the far right of the bar** folds the entire toolbar away, leaving a
+20 px strip with the same chevron — click anywhere on the strip (or focus it and press
+Enter) to bring the bar back. The image area gains the freed space, and the choice is
+remembered.
+
+Mouse tools and measurement tools share one **Tools** group (the dividers separate the two
+families); the former **View** group was absorbed — *Overlay* and *Tags* belong to **Image**,
+while *Browser*, *Layout* and *Full screen* belong to **App**.
+
+Split buttons (▾ next to a tool) activate the last-used tool of the family on click; the arrow
+opens the rest. Right-click any tool to bind it to the right mouse button.
+
+### Responsive behaviour
+
+* **Defaults** — every group starts open on screens ≥ 1250 px and collapsed to labels below
+  that, so a phone opens on a tidy row of names. The choice is stored per browser.
+* **Labels vs icons** — when the open groups do not fit, the buttons drop to icon-only form
+  (tooltips keep the names) and return to labelled form as soon as there is room: labelled
+  from ~1600 px up, icon-only below that.
+* **Wrapping, never scrolling** — the bar wraps onto extra rows instead of scrolling sideways,
+  so every control stays reachable at any width.
+* **Phone widths (< 900 px)** — opening one group closes the others (accordion), which keeps
+  the bar to one group at a time; all controls are at least 40 px tall, `touch-action`
+  manipulation avoids tap delays, and the study browser starts hidden so the image gets the
+  full width (show it again with **Browser**).
+
+## DSA — digital subtraction angiography
+
+**DSA** is a primary button of the *3D · Compare* group (also `Shift+D`): one click subtracts the mask image from every
+image of the series and windows the result around 0 (`WC 0 / WW 300`); click again to switch it off. The arrow beside
+the button opens the DSA menu:
+
+* **Enable DSA** — the same switch as the button.
+* **Mask image** — *Use current image as mask* (the pre-contrast frame you are looking at) or *Use first image as mask*.
+* **Pixel shift** — registers the mask against the live image to cancel patient motion between the two runs.
+  Use the **arrow pad** (hold Shift for 5 px), the **X / Y sliders** (±64 px) or **Centre / Reset shift**. The arrows move
+  the *mask*: right = mask content moves right, down = it moves down. Pixels that would come from outside the
+  image repeat the nearest edge pixel, so no black border enters the subtraction. The menu stays open while you
+  nudge, the image updates live, a yellow dot on the DSA button shows that a shift is active and the overlay reads
+  *"DSA mask Im 29 · shift +4, +2 px"*. The shift is reset whenever you pick another mask or switch DSA off.
+
+Only the DSA switch lives on the button; PET-CT fusion and pre/post-contrast subtraction (a second series) stay in **Compare**.
+
+## 3D views: MPR and VRT
+
+Both open **inside the main window** (not as pop-ups), replace the viewport grid while active, and
+are mutually exclusive — opening one closes the other. They share one reconstructed volume, so
+switching between them does not rebuild it. Buttons: **3D · Compare → MPR / VRT** (`M` / `Shift+V`).
+
+### MPR
+
+* **Maximise a plane** — double-click axial, coronal or sagittal to give it the whole area;
+  double-click again (or **Restore layout** in the bar) to get the three-plane layout back.
+  Works with any mouse tool except while drawing a polygon; leaving MPR always restores the layout.
+* **Crosshair on / off** — the **Crosshair** button in the MPR bar (or `C`) shows or hides the
+  crosshair lines. While it is off the planes are independent: clicking no longer moves the other
+  planes (each still scrolls with the wheel), and the left button is handed to *Windowing* until
+  the crosshair comes back, when the crosshair tool is restored — unless you picked another tool
+  in between. Choosing the **Crosshair** tool in the toolbar switches it back on.
+* **Oblique MPR** — press **Oblique** in the MPR bar (it also turns the crosshair on and makes it the left tool).
+  The crosshair lines then carry round **grab handles**: drag a line to rotate the *other two* planes around the
+  normal of the plane you are dragging in, so that plane's own image stays put while the others tilt. The three planes
+  always remain mutually perpendicular and keep passing through the crosshair; hold **Shift** for 5° steps. A drag that
+  starts within ~16 px of the crosshair centre still moves the crosshair, and clicking elsewhere in a tilted pane
+  places the crosshair at that point. Each overlay shows the tilt (*"Coronal (oblique 27.6°)"*), the orientation letters
+  follow the tilted planes, and **Reset oblique** restores the axial / coronal / sagittal planes. Scrolling a tilted plane
+  moves the crosshair along that plane's own normal (one voxel pitch per wheel step, stopping at the volume border),
+  the slab (average / MIP / MinIP) works on tilted planes, measurements are stored per tilted plane, and
+  tilted planes can be maximised like any other. Oblique slices are resampled with trilinear interpolation (about
+  20 ms for 512 × 512); pixels outside the volume show its minimum. Video export still uses the orthogonal stacks
+  (the export dialog says so while the planes are tilted).
+
+### VRT (volume rendering)
+
+A WebGL2 ray-marcher with the same two-row bar as MPR, plus a docked **settings panel** on the right
+(open by default on desktop screens, an overlay on phones; toggle it with **Settings**).
+
+| Row | Controls |
+| --- | --- |
+| 1 — look | **Preset** (look-up table) · **Settings · Spin · Reset view · PNG · Exit VRT** |
+| 2 — tool | **Rotate / Scissor** · (scissor only) **Lasso / Rect** · **Cut inside / Keep inside** · **Depth** · **Remove bone** · **Undo · Reset cuts** |
+
+The two rows have fixed content, so the 3D view keeps its size when you change tools. The volume is held
+in a 16-bit float texture, so the look-up tables work on real Hounsfield values instead of an 8-bit copy.
+
+**Scissor** removes structures (ribs, table, skin…) so what lies behind them can be seen:
+
+* draw a **lasso** outline or a **rectangle** on the 3D view;
+* **Cut inside** deletes everything under the region; **Keep inside** deletes everything outside it;
+* **Depth** limits a *Cut inside* to the front part of the volume (measured from the viewer), so
+  a rib can be removed without also cutting the structures behind it — 100 % cuts all the way through;
+* cuts are baked into the volume (every voxel is projected through the camera), so they stay put
+  when you rotate; **Undo** removes the latest cut and **Reset cuts** restores everything.
+  Up to 255 cuts can be stacked.
+
+Mouse: drag = rotate (or draw, with the scissors — **right / middle-button drag always rotates**), wheel = zoom,
+double-click = reset the camera. The volume follows the cursor ("inverted" camera orbit); turn this off in *Settings → Mouse*.
+Touch: one finger rotates / draws, two fingers pinch to zoom. Control bars use 40 px targets on
+touch screens.
+
+### Smart bone removal
+
+**Remove bone** (VRT bar, or *Settings → Bone removal*) strips the skeleton from the 3D view while keeping contrast-filled vessels.
+A plain HU threshold cannot do this — a bright vessel and a rib are both "bright" — so the volume is classified instead:
+
+1. Voxels at or above the **threshold** are *dense* (cortical bone, or very bright contrast). With **Auto threshold** the
+   value is Otsu's split of the histogram above 100 HU (between "bright but not bone" and cortical bone).
+2. Connected dense regions bigger than **Keep small** (default 100 mm³) are removed as bone; smaller dense specks —
+   calcifications, stents, clips — are kept.
+3. Everything between 100 HU and the threshold (marrow, vessels, enhancing organs, the table, and the blurred edge of the
+   bone) is eroded by 1.5 mm to drop the thin partial-volume shells. From every exposed face of each thick region that is left,
+   a 6 mm ray is walked outward: if it reaches *substantial* bone (≥ 500 mm³) before soft tissue, the region is **marrow**
+   (enclosed by cortex → removed with the bone); if it mostly meets soft tissue it is a **vessel / organ / table** and is
+   **protected**. A vessel lying flat against bone only has the rays on its bone-facing side hit it, so it scores about
+   0.15–0.4 while marrow scores 0.95–1.0 (decision boundary 0.6, checked from 1 to 8 mm slice thickness).
+4. Bone and marrow are removed, grown by **Margin** (default 2 mm) through the unprotected band so the blurred edge goes too.
+   Only voxels ≥ 100 HU can ever be removed, so soft tissue is never touched and the margin stops where the bone's shell ends.
+
+The removed voxels are replaced by soft-tissue density, so surfaces stay closed. It is one entry on the cut stack
+(*Undo* removes it when it is the last cut; **Restore bone** takes it out from anywhere in the stack and keeps your scissor
+cuts), and it never modifies the volume that MPR uses. Changing a setting while the bone is removed re-applies it after a moment.
+It needs a CT series in Hounsfield units (the buttons are disabled for MR / PET) and takes about 2 s for a 512 × 512 × 57 volume;
+volumes above 48 million voxels are analysed on a decimated grid and expanded back to full resolution.
+
+Raise the threshold if bright vessels disappear (a contrast-filled vessel above the threshold is bone to the algorithm); lower
+it if bone is left behind (bone whose cortex does not reach the threshold is not recognised). Known limits: vessels inside
+a bone canal (skull base, vertebral arteries) are enclosed by bone and go with it; the **CT table** is not bone and stays;
+very thin cortex may be missed.
+
+### VRT rendering settings
+
+| Section | What you can adjust |
+| --- | --- |
+| **Look-up table (LUT)** | A drop-down listing the 12 presets with their colour / opacity swatches — **Vascular**, Vascular + bone, **Bone**, Skeleton, Muscle + bone, **Lung**, **Liver**, Soft tissue, Skin, X-ray, Range · gray, Range · hot. The *Range* presets scale to the volume's own value range and are chosen automatically for MR and PET. |
+| **Opacity curve** | Editable colour + opacity curve over a histogram of the volume: drag a handle, double-click empty space to add a point, double-click a handle to remove it, pick a point's colour; **Reset curve** returns to the preset. The axis is labelled in real values. |
+| **Window / opacity** | **Level / Width** shift and stretch the whole LUT (or the brightness window in MIP mode), **Opacity** scales its alpha curve; **Reset window**. |
+| **Shading** | on / off, **Ambient, Diffuse, Specular, Specular power** (Blinn-Phong, head-light). Lighting is applied only on real surfaces, so noise in homogeneous tissue stays smooth. |
+| **Rendering** | **Volume / MIP** (maximum intensity projection), **Perspective / Parallel** projection, **Quality** (128 – 512 samples), background colour (also used in saved PNGs). |
+| **Bone removal** | **Remove bone / Restore bone**, **Auto threshold** (or a manual **Threshold**, HU), **Margin** (mm), **Keep small** (mm³) — see *Smart bone removal* below. |
+| **Mouse** | **Invert mouse direction** (on by default) for rotation. |
+
+All of these are remembered between sessions; **Reset rendering settings** restores the defaults. Edits to
+the curve and window apply to the current series only. The scissors work in both projections and cuts
+stay in the volume when you change the preset.
+
+## 5. Development
+
+```bash
+npm run dev      # hot-reload dev server
+npm run build    # package for distribution
+npm run preview  # serve the built file locally
+
+node tests/vrt.test.mjs            # VRT feature tests against dist/ (needs playwright: npm i -D playwright)
+node tests/dsa-oblique.test.mjs    # DSA, pixel shift and oblique MPR tests
+node tests/bone.test.mjs           # smart bone removal: algorithm on synthetic volumes + UI on the demo CT
+```
+
+Append `?debug` to the URL to expose `window.__store` and `window.__getFrame` in the
+console; append `?empty` to skip the built-in sample study.
+
+## 6. Scope
+
+Not a medical device, not for diagnostic use. The built-in sample is a synthetic
+phantom, and the viewer keeps every image in the browser — nothing is uploaded unless
+you explicitly use Query or Send.

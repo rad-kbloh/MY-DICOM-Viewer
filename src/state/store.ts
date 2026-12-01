@@ -1,0 +1,800 @@
+import { create } from 'zustand';
+import type { Instance, Series, Study, WindowLevel } from '../dicom/types';
+import { addInstances, findSeries } from '../dicom/library';
+import { applyIdentity } from '../dicom/identity';
+import type { IdentityPatch } from '../dicom/identity';
+import { defaultDicomWeb, type DicomWebConfig } from '../dicom/dicomweb';
+import { resampleHU, matchSlice } from '../viewer/fusion';
+import { clearFrameCache, getFrame } from '../dicom/decode';
+import type { Ann, AnnType } from '../viewer/annotations';
+import { clearVolumeCache, cursorIndex, getVolume, planeDims, sliceFrame } from '../viewer/volume';
+import { isRotated, moveAlongNormal, mprLines, nativeFrames, obliqueFrame, rotateFrames } from '../viewer/oblique';
+import type { Frames } from '../viewer/oblique';
+import { DSA_SHIFT_MAX, shiftImage } from '../viewer/dsa';
+import { autoBoneThreshold, computeBoneMask } from '../viewer/boneRemoval';
+import type { Cursor, Plane, SlabMode, Volume } from '../viewer/volume';
+import { autoWindow, fullWindow } from '../viewer/render';
+import { WL_PRESETS } from '../viewer/presets';
+import { cross, dot, norm3 } from '../viewer/math';
+
+export type ToolId = 'wl' | 'scroll' | 'zoom' | 'pan' | 'rotate' | 'magnify' | 'crosshair' | AnnType;
+export type WheelTool = 'scroll' | 'zoom' | 'none';
+export type DialogId = 'tags' | 'wl' | 'help' | 'settings' | 'about' | 'query' | 'patient' | 'video' | 'fusion' | null;
+
+export interface VP {
+  id: string;
+  seriesUid: string | null;
+  index: number;
+  mprPlane: Plane | null;
+  zoom: number;
+  panX: number;
+  panY: number;
+  rotation: number;
+  flipH: boolean;
+  flipV: boolean;
+  invert: boolean;
+  palette: string;
+  wl: WindowLevel | null;
+  /** digital subtraction angiography */
+  dsa: boolean;
+  /** index of the mask image (stack position) */
+  dsaMask: number | null;
+  /** pixel shift of the DSA mask relative to the live image (positive x = right, positive y = down) */
+  dsaShift: { x: number; y: number };
+  /** second series colour-blended on top (PET-CT fusion) */
+  fusion: { seriesUid: string; palette: string; opacity: number; wc: number; ww: number } | null;
+  /** second series subtracted from this one (pre- vs post-contrast) */
+  subtract: { seriesUid: string } | null;
+}
+
+export interface MprState {
+  seriesUid: string;
+  status: 'loading' | 'ready';
+  progress: number;
+  volume: Volume | null;
+  cursor: Cursor;
+  slab: { n: number; mode: SlabMode };
+  /** show the crosshair lines and let the crosshair tool move the planes */
+  crosshair: boolean;
+  /** the crosshair tool was swapped for windowing when the crosshair was switched off */
+  restoreTool: boolean;
+  /** orientation of the three planes (rotated by dragging a crosshair line in oblique mode) */
+  frames: Frames;
+  /** crosshair lines carry rotation handles and can be dragged to tilt the other planes */
+  obliqueMode: boolean;
+}
+
+/** VRT workspace (3D volume rendering), parallel to MprState */
+export interface VrtState {
+  seriesUid: string;
+  status: 'loading' | 'ready';
+  progress: number;
+  volume: Volume | null;
+}
+
+export interface Settings {
+  dicomweb: DicomWebConfig;
+  overlay: 'full' | 'minimal' | 'none';
+  fontSize: number;
+  smooth: boolean;
+  ruler: boolean;
+  orientation: boolean;
+  refLines: boolean;
+  showAnnotations: boolean;
+  invertWheel: boolean;
+}
+
+export const MPR_IDS = ['m-axial', 'm-coronal', 'm-sagittal'] as const;
+export const MPR_PLANES: Record<string, Plane> = { 'm-axial': 'axial', 'm-coronal': 'coronal', 'm-sagittal': 'sagittal' };
+export const PLANE_COLORS: Record<Plane, string> = { axial: '#4aa8ff', coronal: '#4cd964', sagittal: '#ff9f1a' };
+
+const newVP = (id: string, mprPlane: Plane | null = null): VP => ({
+  id,
+  seriesUid: null,
+  index: 0,
+  mprPlane,
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+  rotation: 0,
+  flipH: false,
+  flipV: false,
+  invert: false,
+  palette: 'gray',
+  wl: null,
+  dsa: false,
+  dsaMask: null,
+  dsaShift: { x: 0, y: 0 },
+  fusion: null,
+  subtract: null,
+});
+
+const VIEW_KEYS = ['zoom', 'panX', 'panY', 'rotation', 'flipH', 'flipV'] as const;
+
+const defaultSettings: Settings = {
+  dicomweb: defaultDicomWeb,
+  overlay: 'full',
+  fontSize: 12,
+  smooth: true,
+  ruler: true,
+  orientation: true,
+  refLines: true,
+  showAnnotations: true,
+  invertWheel: false,
+};
+
+function loadSettings(): Settings {
+  try {
+    const raw = localStorage.getItem('webdicom.settings');
+    if (raw) return { ...defaultSettings, ...JSON.parse(raw) };
+  } catch {
+    /* ignore */
+  }
+  return defaultSettings;
+}
+
+let annCounter = 1;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+export interface Drawing {
+  vpId: string;
+  key: string;
+  id: number;
+  type: AnnType;
+}
+
+interface Store {
+  studies: Study[];
+  viewports: Record<string, VP>;
+  layout: { rows: number; cols: number };
+  gridIds: string[];
+  activeId: string;
+  maximized: string | null;
+  tools: { left: ToolId; middle: ToolId; right: ToolId; wheel: WheelTool };
+  lastMeasure: AnnType;
+  prevLeft: ToolId | null;
+  annotations: Record<string, Ann[]>;
+  selected: { key: string; id: number } | null;
+  drawing: Drawing | null;
+  settings: Settings;
+  cine: { playing: boolean; fps: number; mode: 'loop' | 'bounce'; dir: 1 | -1 };
+  sync: { scroll: 'off' | 'position' | 'index'; wl: boolean; view: boolean };
+  mpr: MprState | null;
+  vrt: VrtState | null;
+  ui: {
+    panel: boolean;
+    dialog: DialogId;
+    dialogPayload: string | null;
+    busy: { text: string; progress: number } | null;
+    toast: { text: string; kind: 'info' | 'error' | 'success' } | null;
+    textDialog: { key: string; x: number; y: number } | null;
+  };
+
+  // library
+  ingest: (insts: Instance[]) => { added: number; newSeries: string[] };
+  clearAll: () => void;
+  setLayout: (rows: number, cols: number) => void;
+  setActive: (id: string) => void;
+  toggleMaximize: (id: string) => void;
+  assignSeries: (id: string, uid: string) => void;
+  // tools
+  setTool: (button: 'left' | 'middle' | 'right', tool: ToolId) => void;
+  setWheel: (w: WheelTool) => void;
+  // view
+  patchView: (id: string, patch: Partial<VP>) => void;
+  setWL: (id: string, wl: WindowLevel | null) => void;
+  setIndex: (id: string, idx: number) => void;
+  scrollBy: (id: string, delta: number, wrap?: boolean) => void;
+  rotateBy: (id: string, delta: number) => void;
+  toggleFlip: (id: string, axis: 'h' | 'v') => void;
+  toggleInvert: (id: string) => void;
+  setPalette: (id: string, p: string) => void;
+  toggleDsa: (id: string) => void;
+  setDsaMask: (id: string, index: number) => void;
+  setDsaShift: (id: string, shift: { x: number; y: number }) => void;
+  nudgeDsaShift: (id: string, dx: number, dy: number) => void;
+  setFusion: (id: string, cfg: VP['fusion']) => void;
+  setSubtract: (id: string, seriesUid: string | null) => void;
+  resetView: (id: string) => void;
+  applyPreset: (presetId: string) => Promise<void>;
+  // annotations
+  addAnn: (key: string, ann: Omit<Ann, 'id'>) => number;
+  updateAnn: (key: string, id: number, fn: (a: Ann) => Ann) => void;
+  removeAnn: (key: string, id: number) => void;
+  clearAnns: (key: string) => void;
+  selectAnn: (sel: { key: string; id: number } | null) => void;
+  setDrawing: (d: Drawing | null) => void;
+  finishDrawing: () => void;
+  cancelDrawing: () => void;
+  // misc
+  setCine: (patch: Partial<Store['cine']>) => void;
+  setSync: (patch: Partial<Store['sync']>) => void;
+  setSettings: (patch: Partial<Settings>) => void;
+  openDialog: (d: DialogId, payload?: string) => void;
+  updateIdentity: (studyUid: string, patch: IdentityPatch) => { ok: boolean; notes: string[] };
+  togglePanel: () => void;
+  toast: (text: string, kind?: 'info' | 'error' | 'success') => void;
+  setBusy: (b: { text: string; progress: number } | null) => void;
+  setTextDialog: (t: { key: string; x: number; y: number } | null) => void;
+  // MPR
+  enterMpr: () => Promise<void>;
+  exitMpr: () => void;
+  setMprCrosshair: (on: boolean) => void;
+  setMprOblique: (on: boolean) => void;
+  setMprFrames: (frames: Frames) => void;
+  resetMprOblique: () => void;
+  moveMprPlane: (id: string, steps: number) => void;
+  enterVrt: () => Promise<void>;
+  exitVrt: () => void;
+  setCursor: (c: Cursor) => void;
+  setSlab: (patch: Partial<{ n: number; mode: SlabMode }>) => void;
+}
+
+const sameFoR = (a: Series, b: Series) => !!a.frameOfReference && a.frameOfReference === b.frameOfReference;
+
+export const useStore = create<Store>()((set, get) => ({
+  studies: [],
+  viewports: { v0: newVP('v0') },
+  layout: { rows: 1, cols: 1 },
+  gridIds: ['v0'],
+  activeId: 'v0',
+  maximized: null,
+  tools: { left: 'wl', middle: 'pan', right: 'zoom', wheel: 'scroll' },
+  lastMeasure: 'length',
+  prevLeft: null,
+  annotations: {},
+  selected: null,
+  drawing: null,
+  settings: loadSettings(),
+  cine: { playing: false, fps: 12, mode: 'loop', dir: 1 },
+  sync: { scroll: 'position', wl: false, view: false },
+  mpr: null,
+  vrt: null,
+  ui: { panel: typeof window === 'undefined' || window.innerWidth >= 768, dialog: null, dialogPayload: null, busy: null, toast: null, textDialog: null },
+
+  ingest: (insts) => {
+    const s = get();
+    const r = addInstances(s.studies, insts);
+    const viewports = { ...s.viewports };
+    // fill empty grid viewports with the newly discovered series
+    const queue: string[] = [];
+    for (const st of r.studies) for (const se of st.series) if (r.newSeries.includes(se.uid)) queue.push(se.uid);
+    for (const id of s.gridIds) {
+      if (!queue.length) break;
+      if (!viewports[id].seriesUid) {
+        const uid = queue.shift()!;
+        const se = findSeries(r.studies, uid)!;
+        viewports[id] = { ...newVP(id), seriesUid: uid, index: se.images.length > 4 ? Math.floor(se.images.length / 2) : 0 };
+      }
+    }
+    set({ studies: r.studies, viewports });
+    return { added: r.added, newSeries: r.newSeries };
+  },
+
+  clearAll: () => {
+    clearFrameCache();
+    clearVolumeCache();
+    const viewports: Record<string, VP> = {};
+    for (const id of Object.keys(get().viewports)) viewports[id] = newVP(id);
+    set({ studies: [], viewports, annotations: {}, selected: null, drawing: null, mpr: null, vrt: null, maximized: null, cine: { ...get().cine, playing: false } });
+  },
+
+  setLayout: (rows, cols) => {
+    const s = get();
+    const n = rows * cols;
+    const viewports = { ...s.viewports };
+    const ids: string[] = [];
+    for (let i = 0; i < n; i++) {
+      const id = `v${i}`;
+      ids.push(id);
+      if (!viewports[id]) viewports[id] = newVP(id);
+    }
+    // auto-fill new empty viewports with undisplayed series
+    const shown = new Set(ids.map((id) => viewports[id].seriesUid).filter(Boolean));
+    const all: Series[] = s.studies.flatMap((st) => st.series);
+    for (const id of ids) {
+      if (viewports[id].seriesUid) continue;
+      const next = all.find((se) => !shown.has(se.uid));
+      if (!next) break;
+      shown.add(next.uid);
+      viewports[id] = { ...newVP(id), seriesUid: next.uid, index: next.images.length > 4 ? Math.floor(next.images.length / 2) : 0 };
+    }
+    set({
+      layout: { rows, cols },
+      gridIds: ids,
+      viewports,
+      maximized: null,
+      activeId: s.mpr ? s.activeId : ids.includes(s.activeId) ? s.activeId : ids[0],
+    });
+  },
+
+  setActive: (id) => {
+    if (get().activeId !== id) set({ activeId: id });
+  },
+
+  toggleMaximize: (id) => set((s) => ({ maximized: s.maximized === id ? null : id, activeId: id })),
+
+  assignSeries: (id, uid) => {
+    const se = findSeries(get().studies, uid);
+    if (!se) return;
+    set((s) => ({
+      viewports: {
+        ...s.viewports,
+        [id]: { ...newVP(id), seriesUid: uid, index: se.images.length > 4 ? Math.floor(se.images.length / 2) : 0 },
+      },
+      activeId: id,
+    }));
+  },
+
+  setTool: (button, tool) =>
+    set((s) => ({
+      tools: { ...s.tools, [button]: tool },
+      lastMeasure: ['length', 'angle', 'cobb', 'ellipse', 'rect', 'polygon', 'pencil', 'probe', 'text', 'arrow'].includes(tool) && button === 'left' ? (tool as AnnType) : s.lastMeasure,
+    })),
+  setWheel: (w) => set((s) => ({ tools: { ...s.tools, wheel: w } })),
+
+  patchView: (id, patch) =>
+    set((s) => {
+      const vp = s.viewports[id];
+      if (!vp) return s;
+      const viewports = { ...s.viewports, [id]: { ...vp, ...patch } };
+      if (s.sync.view && !vp.mprPlane && VIEW_KEYS.some((k) => k in patch)) {
+        const vpatch: Partial<VP> = {};
+        for (const k of VIEW_KEYS) if (k in patch) (vpatch as Record<string, unknown>)[k] = patch[k];
+        for (const gid of s.gridIds) if (gid !== id && viewports[gid].seriesUid) viewports[gid] = { ...viewports[gid], ...vpatch };
+      }
+      return { viewports };
+    }),
+
+  setWL: (id, wl) =>
+    set((s) => {
+      const vp = s.viewports[id];
+      if (!vp) return s;
+      const viewports = { ...s.viewports, [id]: { ...vp, wl } };
+      if (vp.mprPlane) {
+        for (const m of MPR_IDS) if (viewports[m]) viewports[m] = { ...viewports[m], wl };
+      } else if (s.sync.wl) {
+        for (const gid of s.gridIds) if (viewports[gid].seriesUid) viewports[gid] = { ...viewports[gid], wl };
+      }
+      return { viewports };
+    }),
+
+  setIndex: (id, idx) => {
+    const s = get();
+    const vp = s.viewports[id];
+    if (!vp) return;
+    if (vp.mprPlane) {
+      const m = s.mpr;
+      if (!m?.volume) return;
+      if (isRotated(m.frames, m.volume.zSign)) {
+        // a tilted plane moves along its own normal, which is not a voxel axis any more
+        get().moveMprPlane(id, idx - cursorIndex(vp.mprPlane, m.cursor));
+        return;
+      }
+      const dims = planeDims(m.volume, vp.mprPlane);
+      const v = Math.max(0, Math.min(dims.count - 1, idx));
+      const c = { ...m.cursor };
+      if (vp.mprPlane === 'axial') c.k = v;
+      else if (vp.mprPlane === 'coronal') c.j = v;
+      else c.i = v;
+      set({ mpr: { ...m, cursor: c } });
+      return;
+    }
+    const series = findSeries(s.studies, vp.seriesUid);
+    if (!series) return;
+    const n = series.images.length;
+    const next = Math.max(0, Math.min(n - 1, idx));
+    if (next === vp.index) return;
+    const delta = next - vp.index;
+    const viewports = { ...s.viewports, [id]: { ...vp, index: next } };
+
+    if (s.sync.scroll !== 'off') {
+      const img = series.images[next].inst;
+      for (const gid of s.gridIds) {
+        if (gid === id) continue;
+        const o = viewports[gid];
+        if (!o.seriesUid) continue;
+        const os = findSeries(s.studies, o.seriesUid);
+        if (!os) continue;
+        if (s.sync.scroll === 'index') {
+          const ni = Math.max(0, Math.min(os.images.length - 1, o.index + delta));
+          viewports[gid] = { ...o, index: ni };
+        } else if (sameFoR(series, os) && img.position && img.orientation) {
+          const nA = norm3(cross(img.orientation[0], img.orientation[1]));
+          const oi = os.images[0].inst;
+          if (!oi.orientation || !oi.position) continue;
+          const nB = norm3(cross(oi.orientation[0], oi.orientation[1]));
+          if (Math.abs(dot(nA, nB)) < 0.98) continue;
+          let best = -1;
+          let bd = Infinity;
+          os.images.forEach((im, i) => {
+            const p = im.inst.position;
+            if (!p) return;
+            const d = Math.abs((p[0] - img.position![0]) * nB[0] + (p[1] - img.position![1]) * nB[1] + (p[2] - img.position![2]) * nB[2]);
+            if (d < bd) {
+              bd = d;
+              best = i;
+            }
+          });
+          const tol = Math.max(1, oi.sliceThickness ?? 5);
+          if (best >= 0 && bd <= tol) viewports[gid] = { ...o, index: best };
+        }
+      }
+    }
+    set({ viewports });
+  },
+
+  scrollBy: (id, delta, wrap) => {
+    const s = get();
+    const vp = s.viewports[id];
+    if (!vp) return;
+    let count = 0;
+    let cur = vp.index;
+    if (vp.mprPlane) {
+      if (!s.mpr?.volume) return;
+      count = planeDims(s.mpr.volume, vp.mprPlane).count;
+      cur = cursorIndex(vp.mprPlane, s.mpr.cursor);
+    } else {
+      count = findSeries(s.studies, vp.seriesUid)?.images.length ?? 0;
+    }
+    if (!count) return;
+    let idx = cur + delta;
+    if (wrap) idx = ((idx % count) + count) % count;
+    get().setIndex(id, idx);
+  },
+
+  rotateBy: (id, delta) => {
+    const vp = get().viewports[id];
+    if (!vp) return;
+    const odd = vp.flipH !== vp.flipV;
+    const r = (((vp.rotation + (odd ? -delta : delta)) % 360) + 360) % 360;
+    get().patchView(id, { rotation: r });
+  },
+
+  toggleFlip: (id, axis) => {
+    const vp = get().viewports[id];
+    if (!vp) return;
+    get().patchView(id, axis === 'h' ? { flipH: !vp.flipH } : { flipV: !vp.flipV });
+  },
+
+  toggleInvert: (id) => set((s) => ({ viewports: { ...s.viewports, [id]: { ...s.viewports[id], invert: !s.viewports[id].invert } } })),
+  setPalette: (id, p) => set((s) => ({ viewports: { ...s.viewports, [id]: { ...s.viewports[id], palette: p } } })),
+
+  toggleDsa: (id) =>
+    set((s) => {
+      const vp = s.viewports[id];
+      if (!vp || vp.mprPlane) return s;
+      const on = !vp.dsa;
+      // subtraction has a zero mean, so window around 0 when switching on
+      return {
+        viewports: {
+          ...s.viewports,
+          [id]: { ...vp, dsa: on, dsaMask: on ? vp.dsaMask ?? 0 : null, dsaShift: { x: 0, y: 0 }, wl: on ? { wc: 0, ww: 300 } : null },
+        },
+      };
+    }),
+  setDsaMask: (id, index) =>
+    set((s) => {
+      const vp = s.viewports[id];
+      if (!vp) return s;
+      return { viewports: { ...s.viewports, [id]: { ...vp, dsa: true, dsaMask: Math.max(0, Math.round(index)), dsaShift: { x: 0, y: 0 } } } };
+    }),
+  setDsaShift: (id, shift) =>
+    set((s) => {
+      const vp = s.viewports[id];
+      if (!vp) return s;
+      const c = (n: number) => Math.max(-DSA_SHIFT_MAX, Math.min(DSA_SHIFT_MAX, Math.round(n)));
+      return { viewports: { ...s.viewports, [id]: { ...vp, dsaShift: { x: c(shift.x), y: c(shift.y) } } } };
+    }),
+  nudgeDsaShift: (id, dx, dy) => {
+    const vp = get().viewports[id];
+    if (!vp) return;
+    const cur = vp.dsaShift ?? { x: 0, y: 0 };
+    get().setDsaShift(id, { x: cur.x + dx, y: cur.y + dy });
+  },
+  setFusion: (id, cfg) =>
+    set((s) => {
+      const vp = s.viewports[id];
+      if (!vp) return s;
+      return { viewports: { ...s.viewports, [id]: { ...vp, fusion: cfg, subtract: cfg ? null : vp.subtract } } };
+    }),
+  setSubtract: (id, seriesUid) =>
+    set((s) => {
+      const vp = s.viewports[id];
+      if (!vp) return s;
+      return {
+        viewports: {
+          ...s.viewports,
+          [id]: {
+            ...vp,
+            subtract: seriesUid ? { seriesUid } : null,
+            fusion: seriesUid ? null : vp.fusion,
+            wl: seriesUid ? { wc: 0, ww: 200 } : vp.subtract ? null : vp.wl,
+          },
+        },
+      };
+    }),
+
+  resetView: (id) =>
+    set((s) => {
+      const vp = s.viewports[id];
+      if (!vp) return s;
+      return {
+        viewports: {
+          ...s.viewports,
+          [id]: { ...vp, zoom: 1, panX: 0, panY: 0, rotation: 0, flipH: false, flipV: false, invert: false, palette: 'gray', wl: null, dsa: false, dsaMask: null, dsaShift: { x: 0, y: 0 }, fusion: null, subtract: null },
+        },
+      };
+    }),
+
+  applyPreset: async (presetId) => {
+    const s = get();
+    const vp = s.viewports[s.activeId];
+    const p = WL_PRESETS.find((x) => x.id === presetId);
+    if (!vp || !p) return;
+    if (p.kind === 'default') return get().setWL(vp.id, null);
+    if (p.wc !== undefined && p.ww !== undefined) return get().setWL(vp.id, { wc: p.wc, ww: p.ww });
+    let frame;
+    if (vp.mprPlane) {
+      const m = s.mpr;
+      if (!m?.volume) return;
+      frame = sliceFrame(m.volume, vp.mprPlane, cursorIndex(vp.mprPlane, m.cursor), m.slab);
+    } else {
+      const se = findSeries(s.studies, vp.seriesUid);
+      if (!se) return;
+      frame = await getFrame(se.images[vp.index]);
+    }
+    get().setWL(vp.id, p.kind === 'full' ? fullWindow(frame) : autoWindow(frame));
+  },
+
+  addAnn: (key, ann) => {
+    const id = annCounter++;
+    set((s) => ({ annotations: { ...s.annotations, [key]: [...(s.annotations[key] ?? []), { ...ann, id }] } }));
+    return id;
+  },
+  updateAnn: (key, id, fn) =>
+    set((s) => ({ annotations: { ...s.annotations, [key]: (s.annotations[key] ?? []).map((a) => (a.id === id ? fn(a) : a)) } })),
+  removeAnn: (key, id) =>
+    set((s) => ({
+      annotations: { ...s.annotations, [key]: (s.annotations[key] ?? []).filter((a) => a.id !== id) },
+      selected: s.selected?.id === id ? null : s.selected,
+    })),
+  clearAnns: (key) => set((s) => ({ annotations: { ...s.annotations, [key]: [] }, selected: s.selected?.key === key ? null : s.selected, drawing: s.drawing?.key === key ? null : s.drawing })),
+  selectAnn: (sel) => set({ selected: sel }),
+  setDrawing: (d) => set({ drawing: d }),
+
+  finishDrawing: () => {
+    const s = get();
+    const d = s.drawing;
+    if (!d) return;
+    const ann = (s.annotations[d.key] ?? []).find((a) => a.id === d.id);
+    if (!ann) return set({ drawing: null });
+    let pts = ann.points.slice(0, -1); // remove rubber-band point
+    // drop duplicates produced by double click
+    pts = pts.filter((p, i) => i === 0 || Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y) > 0.5);
+    const min = d.type === 'polygon' ? 3 : d.type === 'angle' ? 3 : 4;
+    if (pts.length < min) {
+      get().removeAnn(d.key, d.id);
+      return set({ drawing: null });
+    }
+    get().updateAnn(d.key, d.id, (a) => ({ ...a, points: pts, pending: false }));
+    set({ drawing: null, selected: { key: d.key, id: d.id } });
+  },
+  cancelDrawing: () => {
+    const d = get().drawing;
+    if (!d) return;
+    get().removeAnn(d.key, d.id);
+    set({ drawing: null });
+  },
+
+  setCine: (patch) => set((s) => ({ cine: { ...s.cine, ...patch } })),
+  setSync: (patch) => set((s) => ({ sync: { ...s.sync, ...patch } })),
+  setSettings: (patch) =>
+    set((s) => {
+      const settings = { ...s.settings, ...patch };
+      try {
+        localStorage.setItem('webdicom.settings', JSON.stringify(settings));
+      } catch {
+        /* ignore */
+      }
+      return { settings };
+    }),
+  openDialog: (d, payload) => set((s) => ({ ui: { ...s.ui, dialog: d, dialogPayload: payload ?? null } })),
+
+  updateIdentity: (studyUid, patch) => {
+    const s = get();
+    const study = s.studies.find((x) => x.uid === studyUid);
+    if (!study) return { ok: false, notes: ['Study not found'] };
+    const notes: string[] = [];
+    let ok = false;
+    const seen = new Set<Instance>();
+    for (const se of study.series) {
+      for (const im of se.images) {
+        if (seen.has(im.inst)) continue;
+        seen.add(im.inst);
+        const r = applyIdentity(im.inst, patch);
+        notes.push(...r.notes);
+        if (r.ok) ok = true;
+      }
+    }
+    if (ok) {
+      const first = study.series[0]?.images[0]?.inst;
+      if (first) {
+        study.patientName = first.meta.patientName;
+        study.patientId = first.meta.patientId;
+        study.birthDate = first.meta.birthDate;
+        study.sex = first.meta.sex;
+        study.accession = first.meta.accession;
+      }
+      set({ studies: [...s.studies] });
+    }
+    return { ok, notes };
+  },
+  togglePanel: () => set((s) => ({ ui: { ...s.ui, panel: !s.ui.panel } })),
+  toast: (text, kind = 'info') => {
+    if (toastTimer) clearTimeout(toastTimer);
+    set((s) => ({ ui: { ...s.ui, toast: { text, kind } } }));
+    toastTimer = setTimeout(() => set((s) => ({ ui: { ...s.ui, toast: null } })), kind === 'error' ? 6000 : 3200);
+  },
+  setBusy: (b) => set((s) => ({ ui: { ...s.ui, busy: b } })),
+  setTextDialog: (t) => set((s) => ({ ui: { ...s.ui, textDialog: t } })),
+
+  enterMpr: async () => {
+    const s = get();
+    if (s.mpr) return;
+    if (s.vrt) set({ vrt: null });
+    let vp = s.viewports[s.activeId];
+    if (!vp?.seriesUid) vp = s.gridIds.map((id) => s.viewports[id]).find((v) => v.seriesUid) as VP;
+    const series = findSeries(s.studies, vp?.seriesUid ?? null);
+    if (!series) return get().toast('Load a series first to use MPR', 'error');
+    set({
+      mpr: {
+        seriesUid: series.uid,
+        status: 'loading',
+        progress: 0,
+        volume: null,
+        cursor: { i: 0, j: 0, k: 0 },
+        slab: { n: 1, mode: 'mip' },
+        crosshair: true,
+        restoreTool: false,
+        frames: nativeFrames(1),
+        obliqueMode: false,
+      },
+      maximized: null,
+      cine: { ...s.cine, playing: false },
+    });
+    try {
+      const vol = await getVolume(series, (p) => {
+        const m = get().mpr;
+        if (m && m.status === 'loading') set({ mpr: { ...m, progress: p } });
+      });
+      if (!get().mpr) return; // cancelled
+      const cursor = { i: Math.floor(vol.cols / 2), j: Math.floor(vol.rows / 2), k: Math.floor(vol.depth / 2) };
+      const viewports = { ...get().viewports };
+      for (const id of MPR_IDS) viewports[id] = newVP(id, MPR_PLANES[id]);
+      set((st) => ({
+        viewports,
+        mpr: { ...st.mpr!, status: 'ready', volume: vol, cursor, frames: nativeFrames(vol.zSign), obliqueMode: false },
+        activeId: 'm-axial',
+        prevLeft: st.tools.left,
+        tools: { ...st.tools, left: 'crosshair' },
+      }));
+    } catch (e) {
+      set({ mpr: null });
+      get().toast(`MPR failed: ${(e as Error).message}`, 'error');
+    }
+  },
+
+  exitMpr: () =>
+    set((s) => ({
+      mpr: null,
+      maximized: null,
+      activeId: s.gridIds[0],
+      tools: { ...s.tools, left: s.prevLeft ?? (s.tools.left === 'crosshair' ? 'wl' : s.tools.left) },
+      prevLeft: null,
+      cine: { ...s.cine, playing: false },
+    })),
+
+  setMprCrosshair: (on) =>
+    set((s) => {
+      if (!s.mpr) return s;
+      let tools = s.tools;
+      let restoreTool = s.mpr.restoreTool;
+      if (!on && s.tools.left === 'crosshair') {
+        // the left button would otherwise do nothing: hand it to windowing until the crosshair returns
+        tools = { ...s.tools, left: 'wl' };
+        restoreTool = true;
+      } else if (on && restoreTool && s.tools.left === 'wl') {
+        tools = { ...s.tools, left: 'crosshair' };
+        restoreTool = false;
+      } else if (on) {
+        restoreTool = false;
+      }
+      return { mpr: { ...s.mpr, crosshair: on, obliqueMode: on ? s.mpr.obliqueMode : false, restoreTool }, tools };
+    }),
+
+  enterVrt: async () => {
+    const s = get();
+    if (s.vrt) return;
+    const mprUid = s.mpr?.seriesUid;
+    if (s.mpr) get().exitMpr();
+    const t = get();
+    let vp = t.viewports[t.activeId];
+    if (!vp?.seriesUid) vp = t.gridIds.map((id) => t.viewports[id]).find((v) => v.seriesUid) as VP;
+    const series = findSeries(t.studies, mprUid ?? vp?.seriesUid ?? null);
+    if (!series) return get().toast('Load a series first to use VRT', 'error');
+    set({
+      vrt: { seriesUid: series.uid, status: 'loading', progress: 0, volume: null },
+      maximized: null,
+      cine: { ...t.cine, playing: false },
+    });
+    try {
+      const vol = await getVolume(series, (p) => {
+        const v = get().vrt;
+        if (v && v.status === 'loading') set({ vrt: { ...v, progress: p } });
+      });
+      if (!get().vrt) return; // cancelled while loading
+      set((st) => ({ vrt: { ...st.vrt!, status: 'ready', progress: 1, volume: vol } }));
+    } catch (e) {
+      set({ vrt: null });
+      get().toast(`VRT failed: ${(e as Error).message}`, 'error');
+    }
+  },
+
+  exitVrt: () => set({ vrt: null }),
+
+  setMprOblique: (on) =>
+    set((s) => {
+      if (!s.mpr) return s;
+      let tools = s.tools;
+      const m = { ...s.mpr, obliqueMode: on };
+      if (on) {
+        // the handles live on the crosshair lines, so the crosshair must be shown and be the left tool
+        m.crosshair = true;
+        m.restoreTool = false;
+        if (s.tools.left !== 'crosshair') tools = { ...s.tools, left: 'crosshair' };
+      }
+      return { mpr: m, tools };
+    }),
+  setMprFrames: (frames) => set((s) => (s.mpr ? { mpr: { ...s.mpr, frames } } : s)),
+  resetMprOblique: () =>
+    set((s) => {
+      const m = s.mpr;
+      if (!m?.volume) return s;
+      const v = m.volume;
+      const cl = (n: number, max: number) => Math.max(0, Math.min(max, Math.round(n)));
+      return {
+        mpr: {
+          ...m,
+          frames: nativeFrames(v.zSign),
+          cursor: { i: cl(m.cursor.i, v.cols - 1), j: cl(m.cursor.j, v.rows - 1), k: cl(m.cursor.k, v.depth - 1) },
+        },
+      };
+    }),
+  moveMprPlane: (id, steps) =>
+    set((s) => {
+      const vp = s.viewports[id];
+      const m = s.mpr;
+      if (!vp?.mprPlane || !m?.volume) return s;
+      return { mpr: { ...m, cursor: moveAlongNormal(m.volume, vp.mprPlane, m.frames, m.cursor, steps) } };
+    }),
+
+  setCursor: (c) => set((s) => (s.mpr ? { mpr: { ...s.mpr, cursor: c } } : s)),
+  setSlab: (patch) => set((s) => (s.mpr ? { mpr: { ...s.mpr, slab: { ...s.mpr.slab, ...patch } } } : s)),
+}));
+
+export function activeSeries(): Series | null {
+  const s = useStore.getState();
+  const vp = s.viewports[s.activeId];
+  return findSeries(s.studies, vp?.seriesUid ?? null);
+}
+
+// Console debugging: append ?debug to the URL to expose window.__store / window.__getFrame.
+if (typeof window !== 'undefined' && /[?&]debug\b/.test(window.location.search)) {
+  (window as unknown as { __store: typeof useStore }).__store = useStore;
+  (window as unknown as { __getFrame: typeof getFrame }).__getFrame = getFrame;
+  (window as unknown as { __fusion: unknown }).__fusion = { resampleHU, matchSlice };
+  (window as unknown as { __bone: unknown }).__bone = { computeBoneMask, autoBoneThreshold };
+  (window as unknown as { __mpr: unknown }).__mpr = { nativeFrames, rotateFrames, obliqueFrame, sliceFrame, mprLines, shiftImage };
+}
+
