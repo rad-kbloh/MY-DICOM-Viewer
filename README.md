@@ -176,9 +176,11 @@ be checked. When the header has no dose or no weight the viewer says so and show
 it never invents a factor. A PET stack opens on the clinical **SUV 2.5 / 5.0** window with the
 *PET · SUV* palette instead of raw becquerel.
 
-* **Colour scale (LUT bar)** — a vertical ruler on the left of the viewport draws the exact palette ramp
+* **Colour scale (LUT bar)** — a short vertical bar on the left of the viewport draws the exact palette ramp
   that was blended into the pixels, with tick values in SUV (or counts) and a marker at the window centre.
-  Drag it to move the window, drag the ends to widen or narrow it. **Compare ▾** can switch it off.
+  It is **exactly as tall as the millimetre ruler** on the right edge and is painted *under* the images'
+  labels, so it never covers a corner annotation, a measurement or the orientation letters. Drag it to move
+  the window, drag the ends to widen or narrow it. **Compare ▾** can switch it off.
 * **SUV in the ROI tool** — draw an ellipse, rectangle or freehand polygon on the fusion (or on the PET
   series itself) and the label reports **SUVmean / SUVmax / SUVpeak**, where SUVpeak is the mean of the
   hottest pixels that fit in a 1 cm² disc (the standard ROI peak). The probe tool reports the CT value and

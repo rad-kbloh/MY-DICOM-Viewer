@@ -1,6 +1,8 @@
 import { drawAnnotations, drawLabel } from './annotations';
 import type { Ann, MeasureCtx } from './annotations';
 import { apply, viewMatrix } from './math';
+import { drawPetScale } from './petScale';
+import type { OverlayWL } from './fusion';
 import type { Geom, Mat, ViewParams } from './math';
 import type { Instance, Meta, WindowLevel } from '../dicom/types';
 
@@ -42,6 +44,8 @@ export interface DrawParams {
   message: string | null;
   hint: string | null;
   accent: string | null;
+  /** PET / SPECT colour scale: null when the overlay is off or has no measurement */
+  petScale: { ov: OverlayWL; kind: string } | null;
 }
 
 const TEXT = '#f4eab4';
@@ -61,6 +65,22 @@ function drawText(ctx: CanvasRenderingContext2D, lines: string[], x: number, y: 
     ctx.fillStyle = TEXT;
     ctx.fillText(ln, x, startY + i * lh);
   });
+}
+
+/**
+ * Geometry of the scale ruler at the right edge, in CSS px.
+ *
+ * It is centred vertically and spans ~55 % of the viewport height at zoom 1; the
+ * length is rounded down to whole major steps so the bar never exceeds that.
+ * Exported so the PET colour scale can be drawn at the very same height.
+ */
+export function rulerBox(h: number, pxPerMm: number): { top: number; height: number } {
+  if (!(pxPerMm > 0)) return { top: h / 2, height: 0 };
+  const steps = [1, 2, 5, 10, 20, 50, 100, 200, 500];
+  const major = steps.find((s) => s * pxPerMm >= 36) ?? 500;
+  const n = Math.max(1, Math.min(10, Math.floor((h * 0.55) / (major * pxPerMm))));
+  const total = n * major * pxPerMm;
+  return { top: h / 2 - total / 2, height: total };
 }
 
 function drawRuler(ctx: CanvasRenderingContext2D, w: number, h: number, pxPerMm: number, fs: number) {
@@ -140,8 +160,10 @@ function drawLine(ctx: CanvasRenderingContext2D, m: Mat, l: RefLine) {
   }
 }
 
-export function drawViewport(ctx: CanvasRenderingContext2D, p: DrawParams) {
+export function drawViewport(ctx: CanvasRenderingContext2D, p: DrawParams): { ruler: { top: number; height: number } | null; petBox: import('./petScale').ScaleBox | null } {
   const { w, h, dpr } = p;
+  let ruler: { top: number; height: number } | null = null;
+  let petBox: import('./petScale').ScaleBox | null = null;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, w, h);
@@ -155,6 +177,13 @@ export function drawViewport(ctx: CanvasRenderingContext2D, p: DrawParams) {
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(p.img, 0, 0);
     ctx.restore();
+
+    // the PET colour scale goes down first: annotations, the millimetre ruler and the
+    // corner text are all painted on top of it, so it can never hide a label
+    if (p.petScale) {
+      const rb = p.showRuler && p.mc.calibrated ? rulerBox(h, k) : { top: h / 2 - Math.min(180, h * 0.28), height: Math.min(360, h * 0.55) };
+      petBox = drawPetScale(ctx, w, rb, p.petScale.ov, { fontSize: fs, kind: p.petScale.kind });
+    }
 
     for (const l of p.lines) drawLine(ctx, m, l);
     if (p.showAnns && p.anns.length) drawAnnotations(ctx, p.anns, m, p.mc, p.selectedId, fs, { w, h });
@@ -186,7 +215,10 @@ export function drawViewport(ctx: CanvasRenderingContext2D, p: DrawParams) {
       ctx.stroke();
     }
 
-    if (p.showRuler && p.mc.calibrated) drawRuler(ctx, w, h, k, fs);
+    if (p.showRuler && p.mc.calibrated) {
+      ruler = rulerBox(h, k);
+      drawRuler(ctx, w, h, k, fs);
+    }
 
     if (p.orient) {
       ctx.font = `bold ${fs + 3}px Arial`;
@@ -201,7 +233,25 @@ export function drawViewport(ctx: CanvasRenderingContext2D, p: DrawParams) {
         ctx.fillStyle = TEXT;
         ctx.fillText(t, x, y);
       };
-      put(o.left, 8, h / 2, 'left', 'middle');
+      // the PET colour scale owns the left gutter at mid-height, so the left-hand
+      // orientation letter (and its mirror on the right) sit above/below it instead
+      const lx = 8;
+      const lw = ctx.measureText(o.left || 'M').width;
+      const clash =
+        petBox &&
+        lx < petBox.hit.x + petBox.hit.w &&
+        lx + lw > petBox.hit.x &&
+        h / 2 > petBox.hit.y &&
+        h / 2 < petBox.hit.y + petBox.hit.h;
+      if (clash && petBox) {
+        const above = petBox.hit.y - fs - 6;
+        const below = petBox.hit.y + petBox.hit.h + fs + 6;
+        // prefer whichever half of the viewport has more room for a whole glyph
+        const y = above > fs + 4 ? above : below < h - 4 ? below : h / 2;
+        put(o.left, lx, y, 'left', 'middle');
+      } else {
+        put(o.left, lx, h / 2, 'left', 'middle');
+      }
       put(o.right, w - 30, h / 2, 'right', 'middle');
       put(o.top, w / 2, 8, 'center', 'top');
       put(o.bottom, w / 2, h - 8, 'center', 'bottom');
@@ -232,6 +282,7 @@ export function drawViewport(ctx: CanvasRenderingContext2D, p: DrawParams) {
     const lines = p.hint.split('\n');
     lines.forEach((l, i) => ctx.fillText(l, w / 2, h / 2 + (i - (lines.length - 1) / 2) * 18));
   }
+  return { ruler, petBox };
 }
 
 // ---------------------------------------------------------------------------
