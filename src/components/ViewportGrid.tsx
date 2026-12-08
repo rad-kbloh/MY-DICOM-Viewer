@@ -2,6 +2,8 @@ import { Crosshair, Maximize2, Minimize2, Rotate3d } from 'lucide-react';
 import { useStore, MPR_IDS, PLANE_COLORS } from '../state/store';
 import Viewport from './Viewport';
 import VrtWorkspace from './VrtWorkspace';
+import VesselWorkspace from '../vessel/VesselWorkspace';
+import { useVessel } from '../vessel/session';
 import { isRotated } from '../viewer/oblique';
 import { Btn } from './ui';
 import { findSeries } from '../dicom/library';
@@ -109,7 +111,10 @@ export default function ViewportGrid() {
   const maximized = useStore((s) => s.maximized);
   const mpr = useStore((s) => s.mpr);
   const vrt = useStore((s) => s.vrt);
+  // additive hook: the vessel-analysis workspace is its own module with its own store
+  const vesselOpen = useVessel((s) => s.open);
 
+  if (vesselOpen) return <VesselWorkspace />;
   if (vrt) return <VrtWorkspace />;
 
   const maxPlane = mpr && maximized && (MPR_IDS as readonly string[]).includes(maximized) ? maximized : null;

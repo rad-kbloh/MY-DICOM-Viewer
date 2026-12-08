@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useStore } from '../state/store';
+import { useVessel } from '../vessel/session';
 import type { ToolId, WheelTool } from '../state/store';
 import { Dropdown, MenuHeader, MenuItem, MenuSep } from './ui';
 import { WL_PRESETS } from '../viewer/presets';
@@ -135,7 +136,9 @@ function TBtn({
   disabled,
   caret,
   badge,
+  testId,
 }: {
+  testId?: string;
   icon: LucideIcon;
   label: string;
   active?: boolean;
@@ -154,6 +157,7 @@ function TBtn({
     <button
       title={tip}
       aria-label={label}
+      data-testid={testId}
       disabled={disabled}
       onClick={onClick}
       onContextMenu={(e) => {
@@ -480,6 +484,7 @@ export default function Toolbar() {
   const setCine = useStore((s) => s.setCine);
   const mpr = useStore((s) => s.mpr);
   const vrt = useStore((s) => s.vrt);
+  const vesselOpen = useVessel((s) => s.open);
   const panel = useStore((s) => s.ui.panel);
   const activeId = useStore((s) => s.activeId);
   const vp = useStore((s) => s.viewports[s.activeId]);
@@ -880,6 +885,14 @@ export default function Toolbar() {
           active={!!vrt}
           onClick={() => (vrt ? st().exitVrt() : st().enterVrt())}
           disabled={noImage && !mpr && !vrt}
+        />
+        <TBtn
+          icon={Activity}
+          label="Vessels"
+          testId="open-vessel-analysis"
+          title="Automated 3D vessel segmentation and analysis — centreline, CPR, diameters, stent plan, report (Shift+V)"
+          active={vesselOpen}
+          onClick={() => (vesselOpen ? useVessel.getState().closeWorkspace() : useVessel.getState().openWorkspace())}
         />
         <Dropdown
           minWidth={300}
