@@ -128,8 +128,26 @@ export function resampleKey(srcKey: string, dstKey: string): string {
 }
 
 /**
+ * Scaling that turns the resampled modality values into the numbers shown on the
+ * colour bar (PET: Bq/ml → SUV), plus what to print next to them.
+ */
+export interface OverlayScale {
+  /** SUV / activity factor applied to the stored values (1 for CT-like overlays) */
+  gain: number;
+  /** unit printed on the ruler, e.g. 'SUVbw' */
+  unit: string;
+  /** the bar shows absolute quantities (SUV / Bq/ml) rather than relative values */
+  absolute: boolean;
+}
+
+export const UNIT_GAIN: OverlayScale = { gain: 1, unit: '', absolute: false };
+
+/**
  * Colour-blend a resampled overlay (PET/SPECT) over the rendered base image.
  * Low windowed values stay transparent so the wash only covers real uptake.
+ * When `scale` is given the window is interpreted in display units (SUV), the
+ * values are multiplied by its gain, and the applied scale is returned so the
+ * colour bar can label the very same ramp.
  */
 export function blendOverlay(
   base: ImageData,
@@ -137,18 +155,20 @@ export function blendOverlay(
   wl: { wc: number; ww: number },
   palette: string,
   alpha: number,
-  invert: boolean
-): void {
+  invert: boolean,
+  scale: OverlayScale = UNIT_GAIN
+): OverlayScale {
   const pal = getPalette32(palette, invert);
+  const gain = Number.isFinite(scale.gain) && scale.gain > 0 ? scale.gain : 1;
   const ww = Math.max(wl.ww, 1e-6);
   const lo = wl.wc - ww / 2;
-  const scale = 255 / ww;
+  const scale255 = 255 / ww;
   const px = base.data;
   const n = Math.min(ov.data.length, px.length / 4);
   for (let i = 0; i < n; i++) {
     const v = ov.data[i];
     if (v !== v) continue; // NaN: outside the overlay image
-    let g = (v - lo) * scale;
+    let g = (v * gain - lo) * scale255;
     g = g < 0 ? 0 : g > 255 ? 255 : g;
     const w = g * (1 / 255);
     const a = alpha * (w < 0.03 ? 0 : w > 0.25 ? 1 : (w - 0.03) / 0.22);
@@ -164,6 +184,43 @@ export function blendOverlay(
     px[j + 2] = px[j + 2] * ia + cb * a;
     px[j + 3] = 255;
   }
+  return scale;
+}
+
+/**
+ * Window/level of an overlay expressed in its own (last rendered) display units.
+ * The colour bar is drawn from this, so the ruler always matches the pixels that
+ * were actually painted — including the SUV gain and any live WC/WW changes.
+ */
+export interface OverlayWL {
+  lo: number;
+  hi: number;
+  unit: string;
+  absolute: boolean;
+  /** palette the ramp was rendered with, for the swatch */
+  palette: string;
+  /** overlay opacity */
+  alpha: number;
+}
+
+const wlCache = new Map<string, OverlayWL>();
+let wlStamp = 0;
+
+/** record the overlay window that was used for a viewport */
+export function setOverlayWL(id: string, v: OverlayWL | null): void {
+  if (v) wlCache.set(id, v);
+  else wlCache.delete(id);
+  wlStamp++;
+}
+
+/** latest overlay window of a viewport (null when nothing was blended) */
+export function getOverlayWL(id: string): OverlayWL | null {
+  return wlCache.get(id) ?? null;
+}
+
+/** monotonically growing counter, bumped whenever any overlay window changes */
+export function overlayStamp(): number {
+  return wlStamp;
 }
 
 /** Geometric distance (mm) between the centre of the destination plane and the closest source plane. */

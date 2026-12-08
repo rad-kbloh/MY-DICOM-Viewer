@@ -17,6 +17,7 @@ import { PALETTE_NAMES } from '../viewer/palettes';
 import { clearImageAnnotations, currentImageKey, exportViewport, fileActions, sendStudy, stackInfo } from '../state/actions';
 import { loadDemo } from '../dicom/loader';
 import { findSeries } from '../dicom/library';
+import { detectNuclear } from '../dicom/pet';
 import { DSA_SHIFT_MAX } from '../viewer/dsa';
 
 // ---------------------------------------------------------------------------
@@ -581,7 +582,18 @@ export default function Toolbar() {
   const noImage = !vp?.seriesUid && !vp?.mprPlane;
   const stackOnly = !vp?.seriesUid || !!vp?.mprPlane; // features that work on a plain series, not on MPR planes
   const transformed = !!vp && (vp.flipH || vp.flipV || ((vp.rotation % 360) + 360) % 360 !== 0);
+  const studying = useStore((s) => s.studies);
   const comparing = !!(vp?.fusion || vp?.subtract);
+  // say "PET", "SPECT" or "Sub" on the button so the fusion is visible without opening the menu
+  const compareTag = vp?.fusion
+    ? (() => {
+        const pe = findSeries(studying, vp.fusion!.seriesUid);
+        const k = pe ? detectNuclear(pe).kind : '';
+        return k === 'NM' ? 'SPECT' : k === 'PT' ? 'PET' : 'Fusion';
+      })()
+    : vp?.subtract
+      ? 'Sub'
+      : 'Compare';
 
   const activeStudyUid = () => {
     const s = useStore.getState();
@@ -918,7 +930,7 @@ export default function Toolbar() {
           renderButton={({ toggle, open }) => (
             <TBtn
               icon={Layers}
-              label="Compare"
+              label={compareTag}
               caret
               active={open || comparing}
               onClick={toggle}

@@ -257,6 +257,8 @@ export interface OverlayInput {
   compact?: boolean;
   /** DSA status line, e.g. "DSA mask Im 1 · shift +3, −2 px" */
   dsa?: string | null;
+  /** PET / SPECT fusion status, e.g. "PET fusion · SUVbw" */
+  fusion?: string | null;
 }
 
 const fw = (v: number) => (Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(2));
@@ -273,7 +275,7 @@ export function buildOverlay(o: OverlayInput): OverlayText | null {
     return {
       tl: [m.patientName, m.patientId ? `ID: ${m.patientId}` : ''].filter(Boolean),
       tr: [m.seriesDescription || m.studyDescription].filter(Boolean),
-      bl: [o.plane ? `MPR: ${o.plane}` : '', imLine, o.plane ? '' : m.seriesNumber ? `Se: ${m.seriesNumber}` : '', o.slab ?? '', o.dsa ?? ''].filter(Boolean),
+      bl: [o.plane ? `MPR: ${o.plane}` : '', imLine, o.plane ? '' : m.seriesNumber ? `Se: ${m.seriesNumber}` : '', o.slab ?? '', o.dsa ?? '', o.fusion ?? ''].filter(Boolean),
       br: [wlLine, `Zoom: ${Math.round(o.zoomPct)}%`].filter(Boolean),
     };
   }
@@ -285,6 +287,7 @@ export function buildOverlay(o: OverlayInput): OverlayText | null {
     o.plane ? '' : m.seriesNumber ? `Se: ${m.seriesNumber}` : '',
     o.slab ?? '',
     o.dsa ?? '',
+    o.fusion ?? '',
     o.thickness ? `Thickness: ${+o.thickness.toFixed(2)} mm` : '',
     o.location != null ? `Loc: ${+o.location.toFixed(1)} mm` : '',
   ].filter(Boolean);

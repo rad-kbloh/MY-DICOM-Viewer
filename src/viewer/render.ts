@@ -67,6 +67,23 @@ export function autoWindow(f: Frame): WindowLevel {
   return { wc: (a + b) / 2, ww: Math.max(b - a, 1e-3) };
 }
 
+/**
+ * Window for a PET / SPECT series.
+ *
+ * Stored Bq/ml values are meaningless to a reader, so Bq/ml PET opens on the
+ * clinical SUV 2.5 / 5 scale (and counts series on the 1..99.5 percentile).
+ * `suvFactor` is mass/dose; when it is unknown the series is shown relative.
+ * `storedUnit` is the RescaleType (BQML / SUVbw / CNTS), NOT the display unit.
+ */
+export function nuclearWindow(f: Frame, suvFactor: number | null, storedUnit: string): WindowLevel {
+  // stored-in-SUV series: the header window is already in SUV, keep it
+  if (/^SUV/i.test(storedUnit)) return defaultWindow(f);
+  // activity series: always open on the clinical SUV scale, even when the vendor
+  // wrote a window into the header (PET vendors do, and it is in Bq/ml)
+  if (suvFactor && Number.isFinite(suvFactor) && suvFactor > 0) return { wc: 2.5 / suvFactor, ww: 5 / suvFactor };
+  return autoWindow(f);
+}
+
 /** Default window: DICOM tags if present, otherwise full dynamic range. */
 export function defaultWindow(f: Frame, inst?: Instance | null): WindowLevel {
   if (isColor(f)) return { wc: 128, ww: 256 };

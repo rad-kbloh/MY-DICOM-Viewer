@@ -81,6 +81,20 @@ const defs: Record<string, () => Uint8Array> = {
       [0.9, 255, 110, 0],
       [1, 255, 0, 0],
     ]),
+  // PET/SPECT with SUV: deep violet through hot red, tuned so SUV 2-3 reads as
+  // clearly "hot" without saturating (the 3mensio / syngo.via default look)
+  suv: () =>
+    ramp([
+      [0, 0, 0, 0],
+      [0.06, 20, 0, 90],
+      [0.16, 40, 0, 190],
+      [0.3, 0, 90, 240],
+      [0.44, 0, 200, 210],
+      [0.56, 60, 220, 70],
+      [0.7, 235, 235, 0],
+      [0.84, 255, 120, 0],
+      [1, 240, 0, 0],
+    ]),
   jet: () =>
     ramp([
       [0, 0, 0, 143],
@@ -113,6 +127,7 @@ export const PALETTE_NAMES: { id: string; label: string }[] = [
   { id: 'hotiron', label: 'Hot Iron' },
   { id: 'hotmetalblue', label: 'Hot Metal Blue' },
   { id: 'bone', label: 'Bone' },
+  { id: 'suv', label: 'PET · SUV' },
   { id: 'pet', label: 'PET' },
   { id: 'jet', label: 'Jet' },
   { id: 'rainbow', label: 'Rainbow' },
