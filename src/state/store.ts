@@ -5,6 +5,7 @@ import { applyIdentity } from '../dicom/identity';
 import type { IdentityPatch } from '../dicom/identity';
 import { defaultDicomWeb, type DicomWebConfig } from '../dicom/dicomweb';
 import { resampleHU, matchSlice } from '../viewer/fusion';
+import { detectNuclear, isNuclearSeries, seriesQuant, quantUnit } from '../dicom/pet';
 import { clearFrameCache, getFrame } from '../dicom/decode';
 import type { Ann, AnnType } from '../viewer/annotations';
 import { clearVolumeCache, cursorIndex, getVolume, planeDims, sliceFrame } from '../viewer/volume';
@@ -13,7 +14,7 @@ import type { Frames } from '../viewer/oblique';
 import { DSA_SHIFT_MAX, shiftImage } from '../viewer/dsa';
 import { autoBoneThreshold, computeBoneMask } from '../viewer/boneRemoval';
 import type { Cursor, Plane, SlabMode, Volume } from '../viewer/volume';
-import { autoWindow, fullWindow } from '../viewer/render';
+import { autoWindow, fullWindow, nuclearWindow } from '../viewer/render';
 import { WL_PRESETS } from '../viewer/presets';
 import { cross, dot, norm3 } from '../viewer/math';
 
@@ -45,6 +46,10 @@ export interface VP {
   fusion: { seriesUid: string; palette: string; opacity: number; wc: number; ww: number } | null;
   /** second series subtracted from this one (pre- vs post-contrast) */
   subtract: { seriesUid: string } | null;
+  /** colour-scale ruler drawn beside a fused PET/SPECT overlay */
+  fusionScale: boolean;
+  /** the fusion window follows the PET series when it is windowed in its own viewport */
+  fusionLinkWL: boolean;
 }
 
 export interface MprState {
@@ -107,6 +112,8 @@ const newVP = (id: string, mprPlane: Plane | null = null): VP => ({
   dsaShift: { x: 0, y: 0 },
   fusion: null,
   subtract: null,
+  fusionScale: true,
+  fusionLinkWL: true,
 });
 
 const VIEW_KEYS = ['zoom', 'panX', 'panY', 'rotation', 'flipH', 'flipV'] as const;
@@ -194,6 +201,10 @@ interface Store {
   setDsaShift: (id: string, shift: { x: number; y: number }) => void;
   nudgeDsaShift: (id: string, dx: number, dy: number) => void;
   setFusion: (id: string, cfg: VP['fusion']) => void;
+  /** toggle the colour-scale ruler / window-follow switch of a fused viewport */
+  setFusionPanels: (id: string, patch: Partial<Pick<VP, 'fusionScale' | 'fusionLinkWL'>>) => void;
+  /** apply the SUV / percentile window that a PET / SPECT stack should open with */
+  setOpeningWindow: (id: string, series: Series) => void;
   setSubtract: (id: string, seriesUid: string | null) => void;
   resetView: (id: string) => void;
   applyPreset: (presetId: string) => Promise<void>;
@@ -259,15 +270,21 @@ export const useStore = create<Store>()((set, get) => ({
     // fill empty grid viewports with the newly discovered series
     const queue: string[] = [];
     for (const st of r.studies) for (const se of st.series) if (r.newSeries.includes(se.uid)) queue.push(se.uid);
+    const opening: string[] = [];
     for (const id of s.gridIds) {
       if (!queue.length) break;
       if (!viewports[id].seriesUid) {
         const uid = queue.shift()!;
         const se = findSeries(r.studies, uid)!;
         viewports[id] = { ...newVP(id), seriesUid: uid, index: se.images.length > 4 ? Math.floor(se.images.length / 2) : 0 };
+        if (se.modality.toUpperCase() === 'PT' || se.modality.toUpperCase() === 'NM') opening.push(id);
       }
     }
     set({ studies: r.studies, viewports });
+    for (const id of opening) {
+      const se = findSeries(r.studies, viewports[id].seriesUid);
+      if (se) get().setOpeningWindow(id, se);
+    }
     return { added: r.added, newSeries: r.newSeries };
   },
 
@@ -324,6 +341,34 @@ export const useStore = create<Store>()((set, get) => ({
       },
       activeId: id,
     }));
+    // A PET/SPECT stack is unreadable in raw becquerel: open it on the SUV window
+    // (or the percentile window when no factor exists) with the SUV palette + bar.
+    const q = seriesQuant(se);
+    if (q.info.kind) {
+      useStore.getState().setOpeningWindow(id, se);
+    }
+  },
+
+  setOpeningWindow: (id, se) => {
+    const q = seriesQuant(se);
+    const suv = q.needsSuv && q.suv ? q.suv.factor : null;
+    const storedUnit = q.info.unit;
+    const frame = findSeries(get().studies, se.uid)?.images[0];
+    if (!frame) return;
+    // decoding the first frame gives the real value range for the window
+    void getFrame(frame).then((f) => {
+      const wl = nuclearWindow(f, suv, storedUnit);
+      set((s) => {
+        const vp = s.viewports[id];
+        if (!vp || vp.seriesUid !== se.uid) return s;
+        return {
+          viewports: {
+            ...s.viewports,
+            [id]: { ...vp, wl, palette: vp.palette === 'gray' ? 'suv' : vp.palette, fusionScale: true },
+          },
+        };
+      });
+    });
   },
 
   setTool: (button, tool) =>
@@ -355,6 +400,28 @@ export const useStore = create<Store>()((set, get) => ({
         for (const m of MPR_IDS) if (viewports[m]) viewports[m] = { ...viewports[m], wl };
       } else if (s.sync.wl) {
         for (const gid of s.gridIds) if (viewports[gid].seriesUid) viewports[gid] = { ...viewports[gid], wl };
+      }
+      // A fused viewport shows the PET series through its own overlay window, so
+      // windowing the PET stack would otherwise leave the fusion stale. Mirror the
+      // change onto every viewport that fuses THIS series (unless it opted out).
+      const petUid = vp.seriesUid;
+      if (petUid) {
+        const pet = findSeries(s.studies, petUid);
+        if (pet && isNuclearSeries(pet)) {
+          const q = seriesQuant(pet);
+          for (const gid of Object.keys(viewports)) {
+            const t = viewports[gid];
+            if (gid === id || !t?.fusion || t.fusion.seriesUid !== petUid || !t.fusionLinkWL) continue;
+            // the two views use different units: the PET view in stored units (or
+            // relative), the overlay in SUV once a factor exists
+            const factor = q.needsSuv && q.suv ? q.suv.factor : 1;
+            const base = wl ?? { wc: 0, ww: 1000 };
+            viewports[gid] = {
+              ...t,
+              fusion: { ...t.fusion, wc: base.wc * factor, ww: Math.max(base.ww * factor, 1e-6) },
+            };
+          }
+        }
       }
       return { viewports };
     }),
@@ -496,7 +563,21 @@ export const useStore = create<Store>()((set, get) => ({
     set((s) => {
       const vp = s.viewports[id];
       if (!vp) return s;
-      return { viewports: { ...s.viewports, [id]: { ...vp, fusion: cfg, subtract: cfg ? null : vp.subtract } } };
+      // switching a PET overlay on: start its window at the clinical SUV scale
+      let next = cfg;
+      if (cfg && !vp.fusion) {
+        const pet = findSeries(s.studies, cfg.seriesUid);
+        const q = pet ? seriesQuant(pet) : null;
+        if (q && q.needsSuv) next = { ...cfg, wc: 2.5, ww: 5 };
+      }
+      return { viewports: { ...s.viewports, [id]: { ...vp, fusion: next, subtract: cfg ? null : vp.subtract } } };
+    }),
+
+  setFusionPanels: (id, patch) =>
+    set((s) => {
+      const vp = s.viewports[id];
+      if (!vp) return s;
+      return { viewports: { ...s.viewports, [id]: { ...vp, ...patch } } };
     }),
   setSubtract: (id, seriesUid) =>
     set((s) => {
@@ -522,7 +603,7 @@ export const useStore = create<Store>()((set, get) => ({
       return {
         viewports: {
           ...s.viewports,
-          [id]: { ...vp, zoom: 1, panX: 0, panY: 0, rotation: 0, flipH: false, flipV: false, invert: false, palette: 'gray', wl: null, dsa: false, dsaMask: null, dsaShift: { x: 0, y: 0 }, fusion: null, subtract: null },
+          [id]: { ...vp, zoom: 1, panX: 0, panY: 0, rotation: 0, flipH: false, flipV: false, invert: false, palette: 'gray', wl: null, dsa: false, dsaMask: null, dsaShift: { x: 0, y: 0 }, fusion: null, subtract: null, fusionScale: vp.fusionScale, fusionLinkWL: vp.fusionLinkWL },
         },
       };
     }),
@@ -794,6 +875,7 @@ if (typeof window !== 'undefined' && /[?&]debug\b/.test(window.location.search))
   (window as unknown as { __store: typeof useStore }).__store = useStore;
   (window as unknown as { __getFrame: typeof getFrame }).__getFrame = getFrame;
   (window as unknown as { __fusion: unknown }).__fusion = { resampleHU, matchSlice };
+  (window as unknown as { __nuclear: unknown }).__nuclear = { detectNuclear, seriesQuant, quantUnit };
   (window as unknown as { __bone: unknown }).__bone = { computeBoneMask, autoBoneThreshold };
   (window as unknown as { __mpr: unknown }).__mpr = { nativeFrames, rotateFrames, obliqueFrame, sliceFrame, mprLines, shiftImage };
 }

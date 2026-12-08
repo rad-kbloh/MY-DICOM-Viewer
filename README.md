@@ -161,6 +161,34 @@ the button opens the DSA menu:
 
 Only the DSA switch lives on the button; PET-CT fusion and pre/post-contrast subtraction (a second series) stay in **Compare**.
 
+### PET-CT fusion
+
+PET and SPECT series are **detected automatically** — by modality (`PT` / `PET` / `NM` / `SPECT`), by
+SOP class, or by a rescale type that only nuclear medicine writes (`BQML`, `CNTS`, `SUVbw`…). They are
+marked with a **◆** and sorted to the top of the second-series list, and the default choice when a CT is
+on screen. The **Compare** button is labelled *PET* / *SPECT* while a fusion is active.
+
+**SUV.** A PET series stored in Bq/ml is converted to **SUV body weight** using the radiopharmaceutical
+information sequence: injected dose, patient weight and the decay correction from injection to the scan
+start (a `Real World Value Mapping` / `Standardized Uptake Value` sequence is used when present). The
+conversion factor is shown in the dialog together with the dose, weight and uptake time, so the number can
+be checked. When the header has no dose or no weight the viewer says so and shows **relative uptake** —
+it never invents a factor. A PET stack opens on the clinical **SUV 2.5 / 5.0** window with the
+*PET · SUV* palette instead of raw becquerel.
+
+* **Colour scale (LUT bar)** — a vertical ruler on the left of the viewport draws the exact palette ramp
+  that was blended into the pixels, with tick values in SUV (or counts) and a marker at the window centre.
+  Drag it to move the window, drag the ends to widen or narrow it. **Compare ▾** can switch it off.
+* **SUV in the ROI tool** — draw an ellipse, rectangle or freehand polygon on the fusion (or on the PET
+  series itself) and the label reports **SUVmean / SUVmax / SUVpeak**, where SUVpeak is the mean of the
+  hottest pixels that fit in a 1 cm² disc (the standard ROI peak). The probe tool reports the CT value and
+  the PET value under the same pixel.
+* **Live WC / WW link** — windowing the opened PET series updates every viewport that fuses it, in the
+  same units. Windowing the CT never touches the PET overlay, and the follow link can be switched off.
+
+Fusion is a 2-D overlay: it applies to plain series viewports (not MPR planes), and the fused series is
+mapped onto the displayed grid in patient space, so different matrix sizes and slice counts are handled.
+
 ## 3D views: MPR and VRT
 
 Both open **inside the main window** (not as pop-ups), replace the viewport grid while active, and

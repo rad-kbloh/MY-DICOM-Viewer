@@ -6,7 +6,8 @@ import { findSeries } from '../dicom/library';
 import { getFrame } from '../dicom/decode';
 import type { Frame, ImageRef } from '../dicom/types';
 import { apply, inverse, orientationLabels, planeIntersection, planeNormal, viewMatrix } from '../viewer/math';
-import { blendOverlay, matchSlice, resampleHU, resampleKey } from '../viewer/fusion';
+import { blendOverlay, matchSlice, resampleHU, resampleKey, setOverlayWL } from '../viewer/fusion';
+import { quantUnit, seriesQuant, toDisplay } from '../dicom/pet';
 import type { Geom, PlaneGeom } from '../viewer/math';
 import { defaultWindow, frameId, renderFrame } from '../viewer/render';
 import { buildOverlay, drawViewport } from '../viewer/drawViewport';
@@ -18,6 +19,7 @@ import { cursorFromRotatedPlane, frameOrientation, isRotated, mprLines, obliqueF
 import type { Frames } from '../viewer/oblique';
 import { shiftImage } from '../viewer/dsa';
 import type { Plane, Volume } from '../viewer/volume';
+import PetScaleBar from './PetScaleBar';
 
 const canvasRegistry = new Map<string, HTMLCanvasElement>();
 export const getViewportCanvas = (id: string) => canvasRegistry.get(id);
@@ -235,6 +237,14 @@ export default function Viewport({ id }: { id: string }) {
     };
   }, [layerGeom?.ref.key]);
 
+  // quantification of the fused series: Bq/ml PET is shown in SUV, and the
+  // overlay window is then interpreted in SUV as well
+  const layerQuant = useMemo(() => (layerSeries && layerMode === 'fusion' ? seriesQuant(layerSeries) : null), [layerSeries?.uid, layerMode]);
+  // ...and of the series on screen, so an opened PET also measures in SUV
+  const selfQuant = useMemo(() => (series && !plane ? seriesQuant(series) : null), [series?.uid, plane]);
+  const layerGain = layerQuant && layerQuant.needsSuv && layerQuant.suv ? layerQuant.suv.factor : 1;
+  const layerUnit = layerQuant ? (layerQuant.needsSuv && layerQuant.suv ? layerQuant.suv.label : quantUnit(layerQuant)) : '';
+
   const layerResampled = useMemo(() => {
     if (!layerFrame || !layerGeom || !dispRef) return null;
     if (layerFrame.key !== layerGeom.ref.key) return null; // frame still belongs to the previous series
@@ -376,6 +386,31 @@ export default function Viewport({ id }: { id: string }) {
     if (!ctx) return;
     if (wl) wlRegistry.set(id, wl);
 
+    // ---- PET / SUV measurement context (ROI tool and probe) ----
+    // A CT fused with PET measures the CT value *and* the PET value under the same
+    // pixels; a PET viewed on its own measures in SUV.
+    const petSelf = selfQuant && selfQuant.info.kind ? selfQuant : null;
+    const petLayer = layerMode === 'fusion' && layerQuant && layerQuant.info.kind ? layerQuant : null;
+    const petRef = petSelf ?? petLayer;
+    const petCtx: MeasureCtx['pet'] = petRef
+      ? {
+          absolute: !!petRef.needsSuv,
+          unit: petSelf && petRef.needsSuv && petRef.suv ? petRef.suv.label : petRef.info.unit || (petRef.info.kind === 'NM' ? 'CNTS' : 'Bq/ml'),
+          toDisplay: (v: number) => toDisplay(petRef, v, !!petRef.needsSuv),
+          kind: petRef.info.kind,
+          overlay:
+            !petSelf && petLayer && layerResampled
+              ? {
+                  data: layerResampled.data,
+                  toDisplay: (v: number) => toDisplay(petLayer, v, !!petLayer.needsSuv),
+                  absolute: !!petLayer.needsSuv,
+                  unit: petLayer.needsSuv && petLayer.suv ? petLayer.suv.label : petLayer.info.unit,
+                  kind: petLayer.info.kind,
+                }
+              : undefined,
+        }
+      : undefined;
+
     let off: HTMLCanvasElement | null = null;
     if (frame && wl) {
       const o = (offRef.current ??= document.createElement('canvas'));
@@ -387,7 +422,7 @@ export default function Viewport({ id }: { id: string }) {
       }
       const layerKey =
         layerResampled && layerMode
-          ? `|${layerMode === 'subtract' ? 'S' : 'F'}:${vp.fusion ? `${vp.fusion.palette}:${vp.fusion.opacity}:${vp.fusion.wc}:${vp.fusion.ww}` : ''}:${layerGeom?.ref.key}`
+          ? `|${layerMode === 'subtract' ? 'S' : 'F'}:${vp.fusion ? `${vp.fusion.palette}:${vp.fusion.opacity}:${vp.fusion.wc}:${vp.fusion.ww}:${layerGain}` : ''}:${layerGeom?.ref.key}`
           : '';
       const key = `${frameId(frame)}|${wl.wc}|${wl.ww}|${vp.invert}|${vp.palette}|${dsaFrame ? `${frameId(dsaFrame)}:${shiftX},${shiftY}` : '-'}${layerKey}`;
       if (key !== lastKey.current) {
@@ -401,14 +436,16 @@ export default function Viewport({ id }: { id: string }) {
               : null;
         renderFrame(frame, idata, wl, vp.invert, vp.palette, diffMask);
         if (layerMode === 'fusion' && layerResampled && vp.fusion) {
-          blendOverlay(
+          const applied = blendOverlay(
             idata,
             layerResampled,
             { wc: vp.fusion.wc, ww: vp.fusion.ww },
             vp.fusion.palette,
             vp.fusion.opacity,
-            vp.invert
+            vp.invert,
+            { gain: layerGain, unit: layerUnit, absolute: !!layerQuant?.needsSuv }
           );
+          void applied;
         }
         octx.putImageData(idata, 0, 0);
         lastKey.current = key;
@@ -416,7 +453,20 @@ export default function Viewport({ id }: { id: string }) {
       off = o;
     }
 
-    const mc: MeasureCtx = { sx: geom?.sx ?? 1, sy: geom?.sy ?? 1, calibrated, frame, unit };
+    // The colour bar must mirror the very window that was painted, on every repaint
+    // (WC/WW drags, palette, SUV factor, on/off) — so publish it here, unconditionally.
+    if (frame && layerMode === 'fusion' && vp.fusion && layerResampled && vp.fusionScale) {
+      setOverlayWL(id, {
+        lo: vp.fusion.wc - vp.fusion.ww / 2,
+        hi: vp.fusion.wc + vp.fusion.ww / 2,
+        unit: layerUnit,
+        absolute: !!layerQuant?.needsSuv,
+        palette: vp.fusion.palette,
+        alpha: vp.fusion.opacity,
+      });
+    } else setOverlayWL(id, null);
+
+    const mc: MeasureCtx = { sx: geom?.sx ?? 1, sy: geom?.sy ?? 1, calibrated, frame, unit, pet: petCtx };
     let zoomPct = 100;
     if (geom) zoomPct = viewMatrix(size.w, size.h, geom, vp).k * geom.sx * 100;
 
@@ -435,6 +485,7 @@ export default function Viewport({ id }: { id: string }) {
           rotation: vp.rotation,
           plane: volume && plane ? plane[0].toUpperCase() + plane.slice(1) + (rotated && planeTilt(volume, plane, mpr!.frames) > 0.05 ? ` (oblique ${planeTilt(volume, plane, mpr!.frames).toFixed(1)}°)` : '') : null,
           dsa: dsaFrame ? `DSA mask Im ${(maskIdx >= 0 ? maskIdx : 0) + 1}${shiftX || shiftY ? `  ·  shift ${shiftX >= 0 ? '+' : ''}${shiftX}, ${shiftY >= 0 ? '+' : ''}${shiftY} px` : ''}` : null,
+          fusion: layerMode === 'fusion' && layerQuant?.info.kind ? `${layerQuant.info.kind === 'NM' ? 'SPECT' : 'PET'} fusion${layerUnit ? ` · ${layerUnit}` : ''}` : null,
           slab: volume && mpr && mpr.slab.n > 1 ? `Slab: ${+(mpr.slab.n * volume.sz).toFixed(1)} mm ${mpr.slab.mode.toUpperCase()}` : null,
           thickness: volume ? volume.sz * (mpr?.slab.n ?? 1) : inst?.sliceThickness,
           location: inst?.sliceLocation ?? null,
@@ -784,6 +835,8 @@ export default function Viewport({ id }: { id: string }) {
     }
   };
 
+  const scaleBar = !!(!plane && vp.fusion && layerResampled && layerQuant?.info.kind && !error);
+
   let cursor = CURSORS[leftTool] ?? 'crosshair';
   if (isMeasureTool(leftTool)) cursor = 'crosshair';
   if (mag) cursor = 'none';
@@ -812,6 +865,17 @@ export default function Viewport({ id }: { id: string }) {
       onDrop={onDrop}
     >
       <canvas ref={canvasRef} className="absolute inset-0 block h-full w-full" style={{ width: '100%', height: '100%' }} />
+      {scaleBar && vp.fusionScale && (
+        <PetScaleBar
+          vpId={id}
+          fontSize={settings.fontSize}
+          kind={layerQuant?.info.kind === 'NM' ? 'SPECT' : 'PET'}
+          onWindow={(wc, ww) => {
+            if (!vp.fusion) return;
+            useStore.getState().setFusion(id, { ...vp.fusion, wc, ww });
+          }}
+        />
+      )}
       {dragOver && <div className="pointer-events-none absolute inset-0 border-2 border-dashed border-[#3d8bfd] bg-[#3d8bfd]/10" />}
     </div>
   );

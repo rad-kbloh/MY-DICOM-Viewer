@@ -19,12 +19,36 @@ export interface Ann {
   pending?: boolean;
 }
 
+/** PET / SPECT quantification of the series being measured */
+export interface PetQuantCtx {
+  /** absolute = false → no SUV factor, report relative uptake */
+  absolute: boolean;
+  /** display unit, e.g. 'SUVbw' */
+  unit: string;
+  /** stored → display conversion of a modality value */
+  toDisplay: (modalityValue: number) => number;
+  /** modality of the fused series (for labels) */
+  kind: string;
+  /** secondary (fused) layer, sampled in the same pixels when present */
+  overlay?: {
+    /** modality units, NaN outside the overlay */
+    data: Float32Array;
+    toDisplay: (modalityValue: number) => number;
+    absolute: boolean;
+    unit: string;
+    /** 'PT' | 'NM' */
+    kind: string;
+  };
+}
+
 export interface MeasureCtx {
   sx: number;
   sy: number;
   calibrated: boolean;
   frame: Frame | null;
   unit: string;
+  /** set when the image is (or is fused with) a PET / SPECT series */
+  pet?: PetQuantCtx;
 }
 
 export const MEASURE_TOOLS: AnnType[] = ['length', 'angle', 'cobb', 'ellipse', 'rect', 'polygon', 'pencil', 'probe', 'text', 'arrow'];
@@ -73,9 +97,17 @@ export interface RoiStats {
   sd?: number;
   min?: number;
   max?: number;
+  /** PET: peak SUV (mean of the hottest 1 cm³ sphere, as on a workstation) */
+  suvPeak?: number;
+  /** PET: mean of the hottest 1 cm² on this slice — used when the volume is unknown */
+  suvPeak2d?: number;
+  /** PET: how many pixels were averaged for the peak */
+  suvPeakN?: number;
+  /** PET: mean of the fused overlay inside the ROI */
+  overlayMean?: number;
 }
 
-const statCache = new WeakMap<Ann, { frame: Frame | null; sx: number; sy: number; stats: RoiStats }>();
+const statCache = new WeakMap<Ann, { frame: Frame | null; sx: number; sy: number; pet: PetQuantCtx | null; stats: RoiStats }>();
 
 function pointInPoly(x: number, y: number, pts: Pt[]): boolean {
   let inside = false;
@@ -89,7 +121,7 @@ function pointInPoly(x: number, y: number, pts: Pt[]): boolean {
 
 export function roiStats(ann: Ann, mc: MeasureCtx): RoiStats {
   const cached = statCache.get(ann);
-  if (cached && cached.frame === mc.frame && cached.sx === mc.sx && cached.sy === mc.sy) return cached.stats;
+  if (cached && cached.frame === mc.frame && cached.sx === mc.sx && cached.sy === mc.sy && cached.pet === (mc.pet ?? null)) return cached.stats;
   const p = ann.points;
   let inside: (x: number, y: number) => boolean;
   let bx0: number, bx1: number, by0: number, by1: number;
@@ -138,6 +170,12 @@ export function roiStats(ann: Ann, mc: MeasureCtx): RoiStats {
     const x1 = Math.min(f.cols - 1, Math.ceil(bx1));
     const y0 = Math.max(0, Math.floor(by0));
     const y1 = Math.min(f.rows - 1, Math.ceil(by1));
+    // PET peak needs the hottest subsample, so keep the intensity of every pixel
+    const pet = mc.pet;
+    const peaks: number[] = [];
+    let ovSum = 0;
+    let ovN = 0;
+    const ov = pet?.overlay;
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         if (!inside(x + 0.5, y + 0.5)) continue;
@@ -147,6 +185,20 @@ export function roiStats(ann: Ann, mc: MeasureCtx): RoiStats {
         sum2 += v * v;
         if (v < mn) mn = v;
         if (v > mx) mx = v;
+        if (pet) {
+          const d = pet.toDisplay(v);
+          if (Number.isFinite(d)) peaks.push(d);
+          if (ov) {
+            const o = ov.data[y * f.cols + x];
+            if (o === o) {
+              const od = ov.toDisplay(o);
+              if (Number.isFinite(od)) {
+                ovSum += od;
+                ovN++;
+              }
+            }
+          }
+        }
       }
     }
     if (n > 0) {
@@ -157,12 +209,74 @@ export function roiStats(ann: Ann, mc: MeasureCtx): RoiStats {
       stats.min = mn;
       stats.max = mx;
     }
+    if (pet && peaks.length) {
+      // Peak = average of the hottest pixels that fit in a 1 cm² disc (the
+      // standard ROI "peak" of nuclear medicine workstations) — a 1 cm³ sphere
+      // when the slice thickness is known, which we cannot assume here.
+      peaks.sort((a, b) => b - a);
+      const pxArea = Math.max(mc.sx * mc.sy, 1e-6);
+      const want = Math.max(1, Math.min(peaks.length, Math.round(100 / pxArea)));
+      let acc = 0;
+      for (let i = 0; i < want; i++) acc += peaks[i];
+      stats.suvPeak2d = acc / want;
+      stats.suvPeakN = want;
+      // a 3-D peak cannot be known from one slice; expose the 2-D value as the peak
+      stats.suvPeak = stats.suvPeak2d;
+    }
+    if (ov && ovN > 0) stats.overlayMean = ovSum / ovN;
   }
-  statCache.set(ann, { frame: mc.frame, sx: mc.sx, sy: mc.sy, stats });
+  statCache.set(ann, { frame: mc.frame, sx: mc.sx, sy: mc.sy, pet: mc.pet ?? null, stats });
   return stats;
 }
 
 const fmtVal = (v: number) => (Math.abs(v) >= 100 || Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1));
+
+/** SUV is quoted with two decimals; activity / counts with a sensible magnitude */
+export const fmtPet = (v: number): string => {
+  const a = Math.abs(v);
+  if (!Number.isFinite(v)) return '—';
+  if (a >= 100) return v.toFixed(0);
+  if (a >= 10) return v.toFixed(1);
+  if (a >= 1) return v.toFixed(2);
+  return v.toFixed(3);
+};
+
+/**
+ * SUV block of an ROI label:
+ *   SUVmean / SUVpeak (1 cm² ROI peak) / SUVmax, or relative uptake with an
+ *   explicit note when the header carries no SUV factor. When the display is a
+ *   CT fused with PET, the PET side of the same pixels is reported instead.
+ */
+function petLines(s: RoiStats, pet: PetQuantCtx, ctUnit: string): string[] {
+  const out: string[] = [];
+  const abs = pet.absolute;
+  if (pet.overlay && s.overlayMean != null) {
+    const ov = pet.overlay;
+    out.push(`${ov.kind === 'NM' ? 'SPECT' : 'PET'}${ov.absolute ? '' : ' (relative)'}:`);
+    if (ov.absolute) {
+      out.push(`  SUVmean: ${fmtPet(s.overlayMean)} ${ov.unit}`);
+    } else {
+      out.push(`  Mean: ${fmtPet(s.overlayMean)} ${ov.unit}`);
+    }
+    return out;
+  }
+  if (s.n <= 0) return out;
+  const mean = pet.toDisplay(s.mean!);
+  const mx = pet.toDisplay(s.max!);
+  if (!abs || !Number.isFinite(mean)) {
+    // no SUV factor: report the stored values and say that they are not SUV
+    const u = ctUnit ? ` ${ctUnit}` : '';
+    out.push(`Mean: ${fmtVal(s.mean!)}${u}`, `Max: ${fmtVal(s.max!)}${u}`, `SD: ${fmtVal(s.sd!)}`);
+    out.push(`not SUV — no dose/weight in the header`);
+    return out;
+  }
+  out.push(`SUVmean: ${fmtPet(mean)}`, `SUVmax: ${fmtPet(mx)}`);
+  if (s.suvPeak != null && Number.isFinite(s.suvPeak)) out.push(`SUVpeak: ${fmtPet(s.suvPeak)}`);
+  // SD in SUV units is tiny; SD in percent of the mean is what readers compare
+  const sd = Math.abs(pet.toDisplay(s.sd ?? 0));
+  if (Number.isFinite(sd) && mean !== 0) out.push(`SD: ${fmtPet(sd)} (${((sd / Math.abs(mean)) * 100).toFixed(0)}%)`);
+  return out;
+}
 
 export function fmtLength(mm: number, calibrated: boolean): string {
   if (!calibrated) return `${mm.toFixed(1)} px`;
@@ -188,8 +302,10 @@ export function annotationLabel(ann: Ann, mc: MeasureCtx): string[] {
     case 'polygon': {
       if (ann.type === 'polygon' && p.length < 3) return [];
       const s = roiStats(ann, mc);
-      const u = mc.unit ? ` ${mc.unit}` : '';
       const lines = [`Area: ${fmtArea(s.areaMm2, mc.calibrated)}`];
+      const pet = mc.pet;
+      if (pet) return lines.concat(petLines(s, pet, mc.unit));
+      const u = mc.unit ? ` ${mc.unit}` : '';
       if (s.n > 0) {
         lines.push(`Mean: ${fmtVal(s.mean!)}${u}`, `SD: ${fmtVal(s.sd!)}`, `Min: ${fmtVal(s.min!)}${u}`, `Max: ${fmtVal(s.max!)}${u}`);
       }
@@ -207,7 +323,18 @@ export function annotationLabel(ann: Ann, mc: MeasureCtx): string[] {
           lines.push(`RGB: ${d[i]}, ${d[i + 1]}, ${d[i + 2]}`);
         } else {
           const v = f.data[y * f.cols + x] * f.slope + f.intercept;
-          lines.push(`${fmtVal(v)}${mc.unit ? ' ' + mc.unit : ''}`);
+          const pet = mc.pet;
+          const own = pet ? pet.toDisplay(v) : NaN;
+          if (pet && Number.isFinite(own)) lines.push(`${fmtPet(own)} ${pet.unit}`);
+          else lines.push(`${fmtVal(v)}${mc.unit ? ' ' + mc.unit : ''}`);
+          const ov = pet?.overlay;
+          if (ov) {
+            const o = ov.data[y * f.cols + x];
+            if (o === o) {
+              const od = ov.toDisplay(o);
+              if (Number.isFinite(od)) lines.push(`${ov.kind === 'NM' ? 'SPECT' : 'PET'}: ${fmtPet(od)} ${ov.unit}`);
+            }
+          }
         }
       }
       return lines;

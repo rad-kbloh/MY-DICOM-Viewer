@@ -226,7 +226,7 @@ export async function generateDemoStudy(onProgress?: (p: number, label: string) 
   const dx = FOV / W;
   const nAx = 57;
   const nCor = 40;
-  const total = nAx + nCor + 1;
+  const total = nAx + nCor + 1 + 18 + 12;
   let done = 0;
 
   // ---------------- Axial CT ----------------
@@ -408,7 +408,9 @@ export async function generateDemoStudy(onProgress?: (p: number, label: string) 
           if (d < 1) up = Math.max(up, h.up * Math.min(1, (1 - d) * 4));
         }
         up += (rand() - 0.5) * 0.14;
-        const v = Math.round(up / 0.01); // RescaleSlope 0.01 → SUV
+        // store Bq/ml: 1 SUV ≈ 3618 Bq/ml for 370 MBq in 70 kg (the SUV chain below
+        // recomputes the exact factor from dose, weight and decay)
+        const v = Math.round(up * 3618);
         px[r * PW + c] = v < 0 ? 0 : v > 65535 ? 65535 : v;
       }
     }
@@ -442,17 +444,98 @@ export async function generateDemoStudy(onProgress?: (p: number, label: string) 
       { tag: 0x00280101, vr: 'US', value: 16 },
       { tag: 0x00280102, vr: 'US', value: 15 },
       { tag: 0x00280103, vr: 'US', value: 0 },
-      { tag: 0x00281050, vr: 'DS', value: '2.5' },
-      { tag: 0x00281051, vr: 'DS', value: '5' },
+      { tag: 0x00281050, vr: 'DS', value: '9045' },
+      { tag: 0x00281051, vr: 'DS', value: '18090' },
       { tag: 0x00281052, vr: 'DS', value: '0' },
-      { tag: 0x00281053, vr: 'DS', value: '0.01' },
-      { tag: 0x00541001, vr: 'CS', value: 'SUVbw' },
+      { tag: 0x00281053, vr: 'DS', value: '1' },
+      // ---- SUV chain: 370 MBq F-18 at 08:00, scanned at 09:00, 70 kg patient ----
+      { tag: 0x00080032, vr: 'TM', value: '090000' },
+      { tag: 0x00101030, vr: 'DS', value: '70' },
+      { tag: 0x00181071, vr: 'DS', value: '370' },
+      { tag: 0x00181072, vr: 'DA', value: '20240315' },
+      { tag: 0x00181073, vr: 'TM', value: '080000' },
+      { tag: 0x00181074, vr: 'DS', value: '370000000' },
+      { tag: 0x00181075, vr: 'DS', value: '6586.2' },
+      { tag: 0x00189701, vr: 'CS', value: 'ADMIN' },
+      { tag: 0x00281054, vr: 'LO', value: 'BQML' },
+      { tag: 0x00541001, vr: 'CS', value: 'BQML' },
       { tag: 0x7fe00010, vr: 'OW', value: px },
     ];
     const inst = parseDicom(writeDicomFile('1.2.840.10008.5.1.4.1.1.128', sop, '1.2.840.10008.1.2.1', els), `PET_WB_${k + 1}.dcm`);
     if (inst) out.push(inst);
     done++;
     onProgress?.(done / total, 'Generating PET series…');
+    await tick();
+  }
+
+  // ---------------- SPECT series (99mTc bone scan, coarse grid, for auto-detection) ----------------
+  // Deliberately stored in counts (RescaleType CNTS) with a 64 x 64 matrix and a
+  // different slice count: it exercises "detected as nuclear medicine, no SUV".
+  const spectSeriesUid = newUid();
+  const SW = 64;
+  const sdx = FOV / SW;
+  for (let k = 0; k < 12; k++) {
+    const z = -70 + 12 * k;
+    const px = new Uint16Array(SW * SW);
+    for (let r = 0; r < SW; r++) {
+      const y = -FOV / 2 + sdx / 2 + r * sdx;
+      for (let c = 0; c < SW; c++) {
+        const x = -FOV / 2 + sdx / 2 + c * sdx;
+        let v = inBody(x, y, z) ? 40 : 2;
+        // spine + pelvis uptake
+        if (Math.abs(x) < 26 && y > 40) v += 120 * Math.exp(-((x / 26) ** 2));
+        if (!inBody(x, y, z)) v = 2;
+        v += (rand() - 0.5) * 18;
+        px[r * SW + c] = Math.max(0, Math.min(65535, Math.round(v)));
+      }
+    }
+    const sop = newUid();
+    const els: El[] = [
+      ...patientElements(),
+      { tag: 0x00080008, vr: 'CS', value: 'ORIGINAL\\PRIMARY\\STATIC' },
+      { tag: 0x00080016, vr: 'UI', value: '1.2.840.10008.5.1.4.1.1.20' },
+      { tag: 0x00080018, vr: 'UI', value: sop },
+      { tag: 0x00080020, vr: 'DA', value: '20240315' },
+      { tag: 0x00080021, vr: 'DA', value: '20240315' },
+      { tag: 0x00080022, vr: 'DA', value: '20240315' },
+      { tag: 0x00080030, vr: 'TM', value: '133000' },
+      { tag: 0x00080031, vr: 'TM', value: '133000' },
+      { tag: 0x00080032, vr: 'TM', value: '133000' },
+      { tag: 0x00080060, vr: 'CS', value: 'NM' },
+      { tag: 0x00081030, vr: 'LO', value: 'BONE SCAN' },
+      { tag: 0x0008103e, vr: 'LO', value: 'Bone Scan ANT/POST' },
+      { tag: 0x00180015, vr: 'CS', value: 'BONE' },
+      { tag: 0x00181030, vr: 'LO', value: 'NM BONE' },
+      { tag: 0x00185100, vr: 'CS', value: 'HFS' },
+      { tag: 0x0020000d, vr: 'UI', value: ctStudy.studyUid },
+      { tag: 0x0020000e, vr: 'UI', value: spectSeriesUid },
+      { tag: 0x00200011, vr: 'IS', value: '5' },
+      { tag: 0x00200013, vr: 'IS', value: String(k + 1) },
+      { tag: 0x00200032, vr: 'DS', value: `${fx(-FOV / 2 + sdx / 2)}\\${fx(-FOV / 2 + sdx / 2)}\\${fx(z)}` },
+      { tag: 0x00200037, vr: 'DS', value: '1\\0\\0\\0\\1\\0' },
+      { tag: 0x00200052, vr: 'UI', value: ctStudy.frameUid },
+      { tag: 0x00201041, vr: 'DS', value: fx(z) },
+      { tag: 0x00280002, vr: 'US', value: 1 },
+      { tag: 0x00280004, vr: 'CS', value: 'MONOCHROME2' },
+      { tag: 0x00280010, vr: 'US', value: SW },
+      { tag: 0x00280011, vr: 'US', value: SW },
+      { tag: 0x00280030, vr: 'DS', value: `${fx(sdx)}\\${fx(sdx)}` },
+      { tag: 0x00280100, vr: 'US', value: 16 },
+      { tag: 0x00280101, vr: 'US', value: 16 },
+      { tag: 0x00280102, vr: 'US', value: 15 },
+      { tag: 0x00280103, vr: 'US', value: 0 },
+      { tag: 0x00281050, vr: 'DS', value: '60' },
+      { tag: 0x00281051, vr: 'DS', value: '120' },
+      { tag: 0x00281052, vr: 'DS', value: '0' },
+      { tag: 0x00281053, vr: 'DS', value: '1' },
+      { tag: 0x00281054, vr: 'LO', value: 'CNTS' },
+      { tag: 0x00541001, vr: 'CS', value: 'CNTS' },
+      { tag: 0x7fe00010, vr: 'OW', value: px },
+    ];
+    const inst = parseDicom(writeDicomFile('1.2.840.10008.5.1.4.1.1.20', sop, '1.2.840.10008.1.2.1', els), `SPECT_bone_${k + 1}.dcm`);
+    if (inst) out.push(inst);
+    done++;
+    onProgress?.(done / total, 'Generating SPECT series…');
     await tick();
   }
 
