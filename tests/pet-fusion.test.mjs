@@ -118,36 +118,42 @@ const fusion = await page.evaluate(() => {
 check('fusion is active with the PET series', !!fusion.cfg);
 check('overlay opens at the SUV 2.5 / 5 window', fusion.cfg.wc === 2.5 && fusion.cfg.ww === 5, `${fusion.cfg?.wc}/${fusion.cfg?.ww}`);
 
+// the bar is drawn into the viewport canvas (under the labels), so probe the
+// published window it renders and the geometry it reports
 const bar = await page.evaluate(() => {
-  const el = document.querySelector('[data-pet-scale]');
-  if (!el) return null;
-  return {
-    unit: el.getAttribute('data-pet-scale-unit'),
-    lo: el.getAttribute('data-pet-scale-lo'),
-    hi: el.getAttribute('data-pet-scale-hi'),
-    vp: el.getAttribute('data-pet-scale-vp'),
-  };
+  const ow = window.__fusion && window.__fusion.getOverlayWL ? window.__fusion.getOverlayWL(window.__store.getState().activeId) : null;
+  return ow ? { unit: ow.unit, lo: ow.lo, hi: ow.hi, absolute: ow.absolute } : null;
 });
-check('the colour scale bar is rendered', !!bar, JSON.stringify(bar));
+check('the colour scale is published for the canvas', !!bar, JSON.stringify(bar));
 check('…labelled in SUV', bar?.unit === 'SUVbw', bar?.unit);
-check('…spanning the overlay window', bar?.lo === '0.000' && bar?.hi === '5.000', `${bar?.lo}..${bar?.hi}`);
+check('…spanning the overlay window', Math.abs(bar?.lo - 0) < 1e-9 && Math.abs(bar?.hi - 5) < 1e-9, `${bar?.lo}..${bar?.hi}`);
+check('…and marked absolute', bar?.absolute === true);
 
 // the bar must have painted pixels (ramp) and the viewport must show the colour wash
+// the ramp must be visible in the viewport canvas, in the left gutter only, and must
+// be materially shorter than the viewport (it matches the millimetre ruler's height)
 const painted = await page.evaluate(() => {
-  const el = document.querySelector('[data-pet-scale] canvas');
+  const el = [...document.querySelectorAll('main canvas')].find((c) => !c.className.includes('pointer-events-none'));
   if (!el) return { ok: false };
-  const c = document.createElement('canvas');
-  c.width = el.width; c.height = el.height;
-  c.getContext('2d').drawImage(el, 0, 0);
-  const d = c.getContext('2d').getImageData(0, 0, el.width, el.height).data;
-  let opaque = 0, coloured = 0;
-  for (let i = 0; i < d.length; i += 4) {
-    if (d[i + 3] > 8) opaque++;
-    if (d[i + 3] > 8 && Math.abs(d[i] - d[i + 2]) > 30) coloured++;
+  const g = el.getContext('2d');
+  const W = el.width, H = el.height;
+  const d = g.getImageData(0, 0, Math.min(80, W), H).data;
+  // count saturated (coloured) pixels per row in the left gutter
+  let rows = 0, coloured = 0;
+  const strip = Math.min(24, W);
+  for (let y = 0; y < H; y++) {
+    let hit = 0;
+    for (let x = 0; x < strip; x++) {
+      const i = (y * W + x) * 4;
+      if (Math.abs(d[i] - d[i + 2]) > 40) hit++;
+    }
+    if (hit >= 4) rows++;
+    coloured += hit;
   }
-  return { ok: true, opaque, coloured };
+  return { ok: true, rows, coloured, H };
 });
-check('the bar canvas has a coloured ramp', painted.ok && painted.coloured > 500, `${painted.coloured} coloured px`);
+check('the canvas shows a coloured ramp in the left gutter', painted.ok && painted.coloured > 500, `${painted.coloured} coloured px`);
+check('…and it is shorter than the viewport (matches the ruler)', painted.rows > 0 && painted.rows < painted.H * 0.62, `${painted.rows} of ${painted.H} px`);
 
 // ─────────────── window/level link ───────────────
 console.log('\n— WC / WW link from the PET series');

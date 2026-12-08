@@ -6,7 +6,9 @@ import { findSeries } from '../dicom/library';
 import { getFrame } from '../dicom/decode';
 import type { Frame, ImageRef } from '../dicom/types';
 import { apply, inverse, orientationLabels, planeIntersection, planeNormal, viewMatrix } from '../viewer/math';
-import { blendOverlay, matchSlice, resampleHU, resampleKey, setOverlayWL } from '../viewer/fusion';
+import { blendOverlay, getOverlayWL, matchSlice, resampleHU, resampleKey, setOverlayWL } from '../viewer/fusion';
+import type { OverlayWL } from '../viewer/fusion';
+import type { ScaleBox } from '../viewer/petScale';
 import { quantUnit, seriesQuant, toDisplay } from '../dicom/pet';
 import type { Geom, PlaneGeom } from '../viewer/math';
 import { defaultWindow, frameId, renderFrame } from '../viewer/render';
@@ -19,7 +21,6 @@ import { cursorFromRotatedPlane, frameOrientation, isRotated, mprLines, obliqueF
 import type { Frames } from '../viewer/oblique';
 import { shiftImage } from '../viewer/dsa';
 import type { Plane, Volume } from '../viewer/volume';
-import PetScaleBar from './PetScaleBar';
 
 const canvasRegistry = new Map<string, HTMLCanvasElement>();
 export const getViewportCanvas = (id: string) => canvasRegistry.get(id);
@@ -88,10 +89,14 @@ export default function Viewport({ id }: { id: string }) {
   const lastKey = useRef('');
   const dragRef = useRef<Drag | null>(null);
   const wheelAcc = useRef(0);
+  /** where the PET colour scale was last painted, for drag hit-testing */
+  const petBoxRef = useRef<ScaleBox | null>(null);
+  const petDrag = useRef<{ y0: number; wc0: number; ww0: number; span: number; h: number } | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [mag, setMag] = useState<{ x: number; y: number } | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [hoverRot, setHoverRot] = useState(false);
+  const [hoverScale, setHoverScale] = useState(false);
 
   // ---------------- source -----------------
   const plane: Plane | null = vp.mprPlane;
@@ -493,7 +498,7 @@ export default function Viewport({ id }: { id: string }) {
         })
       : null;
 
-    drawViewport(ctx, {
+    const drawn = drawViewport(ctx, {
       w: size.w,
       h: size.h,
       dpr,
@@ -514,7 +519,13 @@ export default function Viewport({ id }: { id: string }) {
       message: errMsg ? errMsg : image && !frame ? 'Loading…' : plane && !volume ? 'Preparing MPR…' : null,
       hint: !vp.seriesUid && !plane ? 'Empty viewport\nDrag a series from the panel or use Open' : null,
       accent: plane ? PLANE_COLORS[plane] : null,
+      // PET colour scale: same box as the millimetre ruler, painted under the labels
+      petScale:
+        petScaleOn && fusionScaleLive && fusionUnitLive
+          ? { ov: { lo: fusionScaleLive.lo, hi: fusionScaleLive.hi, unit: fusionUnitLive, absolute: fusionAbsLive, palette: fusionScaleLive.palette, alpha: fusionScaleLive.alpha }, kind: fusionKindLive }
+          : null,
     });
+    petBoxRef.current = drawn.petBox;
   });
 
   // ---------------- interaction -----------------
@@ -683,6 +694,13 @@ export default function Viewport({ id }: { id: string }) {
     }
   };
 
+  /** Is the pointer on the PET colour scale? It sits at the left edge, under the labels. */
+  const petScaleHit = (x: number, y: number): boolean => {
+    const b = petBoxRef.current;
+    if (!b || !vp.fusionScale || !vp.fusion) return false;
+    return x >= b.hit.x && x <= b.hit.x + b.hit.w && y >= b.hit.y && y <= b.hit.y + b.hit.h;
+  };
+
   const onPointerDown = (e: RPointerEvent<HTMLDivElement>) => {
     if (e.button > 2) return;
     const st = useStore.getState();
@@ -691,6 +709,17 @@ export default function Viewport({ id }: { id: string }) {
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+    // dragging the PET colour scale moves (or, near its ends, widens) the overlay window
+    const b = petBoxRef.current;
+    if (e.button === 0 && b && petScaleHit(x, y)) {
+      const ov = getOverlayWL(id);
+      if (ov) {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        e.preventDefault();
+        petDrag.current = { y0: y, wc0: ov.lo + (ov.hi - ov.lo) / 2, ww0: ov.hi - ov.lo, span: ov.hi - ov.lo, h: Math.max(1, b.h) };
+        return;
+      }
+    }
     const tool: ToolId = e.button === 0 ? st.tools.left : e.button === 1 ? st.tools.middle : st.tools.right;
     if (!L.frame || !L.geom) return;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -708,12 +737,28 @@ export default function Viewport({ id }: { id: string }) {
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+    const pd = petDrag.current;
+    if (pd) {
+      const vpNow = useStore.getState().viewports[id];
+      if (vpNow.fusion) {
+        const dy = y - pd.y0;
+        // the bar spans the whole window, so 1 px = span / height in display units
+        const k = pd.span / pd.h;
+        const wc = pd.wc0 - dy * k;
+        const atEnd = y < (petBoxRef.current?.y ?? 0) + 6 || y > (petBoxRef.current?.y ?? 0) + (petBoxRef.current?.h ?? 0) - 6;
+        const ww = atEnd ? Math.max(Math.abs(pd.ww0 + dy * k * 2), pd.span * 0.02) : Math.max(pd.ww0, 1e-6);
+        useStore.getState().setFusion(id, { ...vpNow.fusion, wc, ww });
+      }
+      return;
+    }
     const d = dragRef.current;
     if (!d) {
       updatePending(x, y);
       const sm = useStore.getState();
       const hov = !!(sm.mpr?.obliqueMode && sm.tools.left === 'crosshair' && hitMprLine(x, y));
       if (hov !== hoverRot) setHoverRot(hov);
+      const hs = petScaleHit(x, y);
+      if (hs !== hoverScale) setHoverScale(hs);
       return;
     }
     const L = latest.current;
@@ -792,6 +837,15 @@ export default function Viewport({ id }: { id: string }) {
   };
 
   const onPointerUp = (e: RPointerEvent<HTMLDivElement>) => {
+    if (petDrag.current) {
+      petDrag.current = null;
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        /* already released */
+      }
+      return;
+    }
     const d = dragRef.current;
     dragRef.current = null;
     setMag(null);
@@ -836,11 +890,18 @@ export default function Viewport({ id }: { id: string }) {
   };
 
   const scaleBar = !!(!plane && vp.fusion && layerResampled && layerQuant?.info.kind && !error);
+  // the window that was really blended last time — the very same numbers the bar prints
+  const petScaleOn = scaleBar && vp.fusionScale;
+  const fusionScaleLive: OverlayWL | null = petScaleOn ? getOverlayWL(id) : null;
+  const fusionUnitLive = fusionScaleLive?.unit ?? '';
+  const fusionAbsLive = fusionScaleLive?.absolute ?? false;
+  const fusionKindLive = layerQuant?.info.kind === 'NM' ? 'SPECT' : 'PET';
 
   let cursor = CURSORS[leftTool] ?? 'crosshair';
   if (isMeasureTool(leftTool)) cursor = 'crosshair';
   if (mag) cursor = 'none';
   if (hoverRot && leftTool === 'crosshair') cursor = 'grab';
+  if (hoverScale) cursor = 'ns-resize';
 
   return (
     <div
@@ -865,17 +926,6 @@ export default function Viewport({ id }: { id: string }) {
       onDrop={onDrop}
     >
       <canvas ref={canvasRef} className="absolute inset-0 block h-full w-full" style={{ width: '100%', height: '100%' }} />
-      {scaleBar && vp.fusionScale && (
-        <PetScaleBar
-          vpId={id}
-          fontSize={settings.fontSize}
-          kind={layerQuant?.info.kind === 'NM' ? 'SPECT' : 'PET'}
-          onWindow={(wc, ww) => {
-            if (!vp.fusion) return;
-            useStore.getState().setFusion(id, { ...vp.fusion, wc, ww });
-          }}
-        />
-      )}
       {dragOver && <div className="pointer-events-none absolute inset-0 border-2 border-dashed border-[#3d8bfd] bg-[#3d8bfd]/10" />}
     </div>
   );

@@ -4,7 +4,7 @@ import { addInstances, findSeries } from '../dicom/library';
 import { applyIdentity } from '../dicom/identity';
 import type { IdentityPatch } from '../dicom/identity';
 import { defaultDicomWeb, type DicomWebConfig } from '../dicom/dicomweb';
-import { resampleHU, matchSlice } from '../viewer/fusion';
+import { resampleHU, matchSlice, getOverlayWL } from '../viewer/fusion';
 import { detectNuclear, isNuclearSeries, seriesQuant, quantUnit } from '../dicom/pet';
 import { clearFrameCache, getFrame } from '../dicom/decode';
 import type { Ann, AnnType } from '../viewer/annotations';
@@ -874,7 +874,7 @@ export function activeSeries(): Series | null {
 if (typeof window !== 'undefined' && /[?&]debug\b/.test(window.location.search)) {
   (window as unknown as { __store: typeof useStore }).__store = useStore;
   (window as unknown as { __getFrame: typeof getFrame }).__getFrame = getFrame;
-  (window as unknown as { __fusion: unknown }).__fusion = { resampleHU, matchSlice };
+  (window as unknown as { __fusion: unknown }).__fusion = { resampleHU, matchSlice, getOverlayWL };
   (window as unknown as { __nuclear: unknown }).__nuclear = { detectNuclear, seriesQuant, quantUnit };
   (window as unknown as { __bone: unknown }).__bone = { computeBoneMask, autoBoneThreshold };
   (window as unknown as { __mpr: unknown }).__mpr = { nativeFrames, rotateFrames, obliqueFrame, sliceFrame, mprLines, shiftImage };
