@@ -180,7 +180,9 @@ it never invents a factor. A PET stack opens on the clinical **SUV 2.5 / 5.0** w
   that was blended into the pixels, with tick values in SUV (or counts) and a marker at the window centre.
   It is **exactly as tall as the millimetre ruler** on the right edge and is painted *under* the images'
   labels, so it never covers a corner annotation, a measurement or the orientation letters. Drag it to move
-  the window, drag the ends to widen or narrow it. **Compare ▾** can switch it off.
+  the window, drag the ends to widen or narrow it. **Compare ▾** can switch it off. The bar stays put while
+  you scroll the fused stack: it is drawn from the live fusion window rather than from the last painted
+  frame, so it neither disappears nor flickers while the next PET slice is being decoded.
 * **SUV in the ROI tool** — draw an ellipse, rectangle or freehand polygon on the fusion (or on the PET
   series itself) and the label reports **SUVmean / SUVmax / SUVpeak**, where SUVpeak is the mean of the
   hottest pixels that fit in a 1 cm² disc (the standard ROI peak). The probe tool reports the CT value and
