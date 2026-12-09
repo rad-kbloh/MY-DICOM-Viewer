@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, Pause, Play, RefreshCw, Rotate3d, Scissors, Undo2 } from 'lucide-react';
+import { Bone, Download, Pause, Play, RefreshCw, Rotate3d, Scissors, Undo2 } from 'lucide-react';
 import { useStore } from '../state/store';
 import { findSeries } from '../dicom/library';
 import type { Volume } from '../viewer/volume';
@@ -49,6 +49,7 @@ export default function VrtPane() {
   const [depth, setDepth] = useState(100);
   const [cuts, setCuts] = useState(0);
   const [working, setWorking] = useState(false);
+  const [boneApplied, setBoneApplied] = useState(false);
 
   const [cfg] = useState<typeof VRT_DEFAULTS>(loadVrtSettings);
   useEffect(() => saveVrtSettings(cfg), [cfg]);
@@ -333,7 +334,31 @@ export default function VrtPane() {
   // The MPR panes paint the mask with the brush; whenever it changes, re-apply it as a
   // single 'Bone removal' cut in the renderer. The cut is replaced (not stacked) so the
   // VRT always reflects the current mask.
-  const boneOn = !!bone?.mask;
+  const boneOn = !!bone?.mask && boneApplied;
+
+  const applyBone = () => {
+    const r = rRef.current;
+    if (!r || !ready || !bone?.mask) return;
+    // remove any previous bone cut so the new mask replaces it
+    const prevId = r.hasCut('Bone removal');
+    if (prevId > 0) r.removeCut(prevId);
+    const removed = r.applyMask(bone.mask, 'Bone removal', BONE_FILL_HU);
+    r.render();
+    setCuts(r.cuts);
+    if (removed < 0) useStore.getState().toast('Cut limit reached — reset the cuts to re-apply bone removal', 'error');
+    else if (removed > 0) useStore.getState().toast(`Bone removed: ${removed.toLocaleString()} voxels`, 'success');
+  };
+
+  const removeBone = () => {
+    const r = rRef.current;
+    if (!r) return;
+    const id = r.hasCut('Bone removal');
+    if (id > 0) r.removeCut(id);
+    r.render();
+    setCuts(r.cuts);
+  };
+
+  // auto-re-apply when the mask changes (and bone removal is active)
   useEffect(() => {
     const r = rRef.current;
     if (!r || !ready || !bone?.mask || !boneOn) return;
@@ -348,6 +373,9 @@ export default function VrtPane() {
     setCuts(r.cuts);
     if (removed < 0) useStore.getState().toast('Cut limit reached — reset the cuts to re-apply bone removal', 'error');
   }, [bone?.mask, boneOn, ready]);
+
+  // reset the applied flag when the volume changes (new segmentation needs a fresh apply)
+  useEffect(() => { setBoneApplied(false); appliedSig.current = ''; }, [vol]);
 
   // ---------------------------------------------------------------- actions
   const presetName = edited ? 'Custom' : (VRT_PRESETS.find((p) => p.id === presetId)?.name ?? '');
@@ -429,6 +457,20 @@ export default function VrtPane() {
         <Btn onClick={saveSnapshot} disabled={!ready} ariaLabel="Save PNG">
           <Download size={11} />
         </Btn>
+        {bone?.mask && (
+          <Btn
+            onClick={boneApplied ? removeBone : applyBone}
+            disabled={!ready}
+            pressed={boneApplied}
+            ariaLabel={boneApplied ? 'Restore bone' : 'Remove bone'}
+            title={boneApplied ? 'Restore the removed bone' : 'Apply the bone segmentation as a removal cut'}
+            className={boneApplied ? '!border-[#3d8bfd] !bg-[#3d8bfd]/25' : ''}
+          >
+            <span className="flex items-center gap-1">
+              <Bone size={11} /> {boneApplied ? 'Bone on' : 'Remove bone'}
+            </span>
+          </Btn>
+        )}
       </div>
       <div className="relative min-h-0 flex-1 bg-[#0b0d10] p-[1px]">
         <div ref={hostRef} style={{ backgroundColor: cfg.background }} className="relative min-h-0 min-w-0 overflow-hidden outline outline-1 -outline-offset-1 outline-[#3d8bfd]/60">

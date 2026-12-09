@@ -260,7 +260,11 @@ threshold always leaves a grey rind of partial-volume voxels at the bone margin 
    away) fills pinholes and the gutters between adjacent bones (ribs, vertebrae) so the removed shell is contiguous.
 4. **Leak guard** — band-grown regions not connected to real bone (partial-volume shell bleeding into a vessel or the
    table) are severed by a flood-fill from the seed; the seed itself is always preserved.
-5. **Fill holes** — the marrow cavity inside the cortex is low HU (below the band), so the growth never reaches it.
+5. **Seal** — before hole-filling, a band-constrained dilation (**Seal**, default 2 mm) bridges the gaps in the cortex
+   ring — the foramina and vascular channels that punch through real bone, plus the sampling gaps left on the decimated
+   grid. Without this, the hole-fill's border flood leaks through those gaps into the marrow cavity and marks it
+   "outside", so it is never filled. Sealing the ring first makes the marrow truly enclosed.
+6. **Fill holes** — the marrow cavity inside the cortex is low HU (below the band), so the growth never reaches it.
    A flood-fill from the volume borders through the non-mask voxels marks everything outside; any non-mask voxel not
    reached is enclosed by bone and is filled. This captures the **whole bone — cortex shell plus marrow** — not just
    the shell, so the inner cavity is removed too.
@@ -299,7 +303,7 @@ very thin cortex may be missed by the auto-seed (paint it in with the brush).
 | **Window / opacity** | **Level / Width** shift and stretch the whole LUT (or the brightness window in MIP mode), **Opacity** scales its alpha curve; **Reset window**. |
 | **Shading** | on / off, **Ambient, Diffuse, Specular, Specular power** (Blinn-Phong, head-light). Lighting is applied only on real surfaces, so noise in homogeneous tissue stays smooth. |
 | **Rendering** | **Volume / MIP** (maximum intensity projection), **Perspective / Parallel** projection, **Quality** (128 – 512 samples), background colour (also used in saved PNGs). |
-| **Bone removal** | **Remove bone / Restore bone**, **Auto threshold** (or a manual **Threshold**, HU), **Margin** (mm), **Keep small** (mm³) — see *Smart bone removal* below. |
+| **Bone removal** | **Remove bone** (toggles the bone removal on/off — press to apply the segmentation as a *Bone removal* cut, press again to restore the bone), **Auto threshold** (or a manual **Threshold**, HU), **Margin** (mm), **Keep small** (mm³) — see *Smart bone removal* above. |
 | **Mouse** | **Invert mouse direction** (on by default) for rotation. |
 
 All of these are remembered between sessions; **Reset rendering settings** restores the defaults. Edits to
