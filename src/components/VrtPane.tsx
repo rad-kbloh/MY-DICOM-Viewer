@@ -262,7 +262,11 @@ export default function VrtPane() {
       renderer.zoom(Math.exp(e.deltaY * 0.0012));
       renderer.render();
     };
-    const dbl = () => { renderer.reset(); renderer.render(); };
+    const dbl = () => {
+      // double-click toggles the VRT between the four-pane layout and a single full-view pane
+      const st = useStore.getState();
+      st.toggleMaximize('vrt');
+    };
     const menu = (e: Event) => e.preventDefault();
     canvas.addEventListener('pointerdown', down);
     canvas.addEventListener('pointermove', move);
@@ -441,7 +445,7 @@ export default function VrtPane() {
               </div>
               {boneOn && <div data-bone-overlay>Bone removed</div>}
               <div className="absolute bottom-1.5 left-1.5" style={{ opacity: 0.75 }}>
-                {tool === 'scissor' ? 'draw a region · right-drag = rotate' : 'drag = rotate · wheel = zoom · dbl = reset'}
+                {tool === 'scissor' ? 'draw a region · right-drag = rotate' : 'drag = rotate · wheel = zoom · dbl = maximise / restore'}
               </div>
               {vol && <div className="absolute bottom-1.5 right-1.5 text-right">{vol.cols}×{vol.rows}×{vol.depth}</div>}
             </div>

@@ -203,8 +203,8 @@ volume once and all four panes use it. Buttons: **3D · Compare → MPR/VRT** (`
 
 ### MPR panes
 
-* **Maximise a plane** — double-click axial, coronal or sagittal to give it the whole area;
-  double-click again (or **Restore layout** in the bar) to get the four-pane layout back.
+* **Maximise a plane or the VRT** — double-click axial, coronal, sagittal or the VRT pane to give it the whole
+  area; double-click again (or **Restore layout** in the bar) to get the four-pane layout back.
   Works with any mouse tool except while drawing a polygon; leaving the workspace always restores the layout.
 * **Crosshair on / off** — the **Crosshair** button in the MPR bar (or `C`) shows or hides the
   crosshair lines. While it is off the planes are independent: clicking no longer moves the other
@@ -240,7 +240,8 @@ A WebGL2 ray-marcher in the fourth pane. It has a compact control bar with **Rot
   Up to 255 cuts can be stacked.
 
 Mouse: drag = rotate (or draw, with the scissors — **right / middle-button drag always rotates**), wheel = zoom,
-double-click = reset the camera. The volume follows the cursor ("inverted" camera orbit).
+**double-click = maximise / restore** (toggles the VRT between the four-pane layout and a single full-view pane;
+**Reset view** in the bar resets the camera). The volume follows the cursor ("inverted" camera orbit).
 Touch: one finger rotates / draws, two fingers pinch to zoom.
 
 ### Smart bone segmentation
@@ -259,6 +260,10 @@ threshold always leaves a grey rind of partial-volume voxels at the bone margin 
    away) fills pinholes and the gutters between adjacent bones (ribs, vertebrae) so the removed shell is contiguous.
 4. **Leak guard** — band-grown regions not connected to real bone (partial-volume shell bleeding into a vessel or the
    table) are severed by a flood-fill from the seed; the seed itself is always preserved.
+5. **Fill holes** — the marrow cavity inside the cortex is low HU (below the band), so the growth never reaches it.
+   A flood-fill from the volume borders through the non-mask voxels marks everything outside; any non-mask voxel not
+   reached is enclosed by bone and is filled. This captures the **whole bone — cortex shell plus marrow** — not just
+   the shell, so the inner cavity is removed too.
 
 **Margin** (default 3 mm) is a hard cap on how far the growth may reach past the seed. The removed voxels are replaced by
 soft-tissue density, so surfaces stay closed. The mask is applied to the VRT as a single *Bone removal* cut and is
