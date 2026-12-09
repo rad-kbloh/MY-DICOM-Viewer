@@ -20,6 +20,7 @@ function MprBar() {
   const maximized = useStore((s) => s.maximized);
   const toggleMax = useStore((s) => s.toggleMaximize);
   const maxPlane = maximized && (MPR_IDS as readonly string[]).includes(maximized) ? maximized : null;
+  const maxVrt = maximized === 'vrt';
   const se = findSeries(studies, mpr.seriesUid);
   const vol = mpr.volume;
   const tilted = !!vol && isRotated(mpr.frames, vol.zSign);
@@ -86,15 +87,16 @@ function MprBar() {
       >
         Center crosshair
       </Btn>
-      {maxPlane ? (
-        <Btn onClick={() => toggleMax(maxPlane)} ariaLabel="Restore planes" title="Back to the four-pane layout (double-click the plane)">
+      {(maxPlane || maxVrt) && (
+        <Btn onClick={() => toggleMax(maxPlane ?? 'vrt')} ariaLabel="Restore layout" title="Back to the four-pane layout (double-click the plane or VRT)">
           <span className="flex items-center gap-1.5">
             <Minimize2 size={13} /> Restore layout
           </span>
         </Btn>
-      ) : (
+      )}
+      {!maxPlane && !maxVrt && (
         <span className="hidden items-center gap-1 text-[11px] text-gray-500 lg:flex">
-          <Maximize2 size={11} /> double-click a plane to maximise it
+          <Maximize2 size={11} /> double-click a plane to maximise it · double-click the VRT to expand it
         </span>
       )}
       <div className="flex-1" />
@@ -211,6 +213,7 @@ export default function ViewportGrid() {
   // merged MPR/VRT workspace: 3 MPR planes + 1 VRT pane in a 2×2 grid
   if (mpr && vrt) {
     const maxPlane = maximized && (MPR_IDS as readonly string[]).includes(maximized) ? maximized : null;
+    const maxVrt = maximized === 'vrt';
     return (
       <div className="flex h-full min-h-0 w-full flex-col">
         <MprBar />
@@ -226,6 +229,10 @@ export default function ViewportGrid() {
           ) : maxPlane ? (
             <div className="grid h-full w-full" style={{ gridTemplateColumns: 'minmax(0,1fr)', gridTemplateRows: 'minmax(0,1fr)' }}>
               <Viewport key={`max-${maxPlane}`} id={maxPlane} />
+            </div>
+          ) : maxVrt ? (
+            <div className="h-full w-full">
+              <VrtPane key="vrt-max" />
             </div>
           ) : (
             <div className="grid h-full w-full gap-[2px]" style={{ gridTemplateColumns: '1.25fr 1fr', gridTemplateRows: 'minmax(0,1fr) minmax(0,1fr)' }}>

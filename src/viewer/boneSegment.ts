@@ -48,6 +48,8 @@ export interface BoneVolume {
   sz: number;
   min: number;
   max: number;
+  /** +1 when the volume's k axis runs in the stored (increasing) direction, -1 when it is flipped */
+  zSign: 1 | -1;
 }
 
 export interface SmartBoneParams {
@@ -501,7 +503,44 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
 
   // never remove outside the band / dense set
   for (let i = 0; i < nn; i++) if (!cand[i]) A[i] = 0;
-  await phase(0.84);
+  await phase(0.8);
+
+  // ---- 4b. fill holes: the marrow cavity inside the cortex is low HU (below the band)
+  // so the growth never reaches it. It is, however, fully enclosed by the bone mask, so
+  // filling the holes of the mask captures the whole bone — cortex shell plus marrow —
+  // exactly what the 3D removal should delete. Flood from every border voxel through the
+  // non-mask voxels; anything not reached is a hole (enclosed by bone) and gets filled.
+  {
+    const outside = new Uint8Array(nn);
+    const queue = new Int32Array(Math.max(1, nn));
+    let qh = 0;
+    let qt = 0;
+    const push = (p: number) => {
+      if (outside[p] || A[p]) return;
+      outside[p] = 1;
+      queue[qt++] = p;
+    };
+    // seed the flood from every border voxel not in the mask
+    for (let i = 0; i < nx; i++) { push(i); push((ny - 1) * nx + i); }
+    for (let j = 0; j < ny; j++) { push(j * nx); push(j * nx + nx - 1); }
+    for (let k = 0; k < nz; k++) { push(k * nxy); push(k * nxy + nxy - 1); }
+    while (qh < qt) {
+      const p = queue[qh++];
+      const i = p % nx;
+      const t = (p - i) / nx;
+      const j = t % ny;
+      const k = (t - j) / ny;
+      if (i > 0) push(p - 1);
+      if (i < nx - 1) push(p + 1);
+      if (j > 0) push(p - nx);
+      if (j < ny - 1) push(p + nx);
+      if (k > 0) push(p - nxy);
+      if (k < nz - 1) push(p + nxy);
+    }
+    // anything not outside and not already bone is an enclosed hole → fill it
+    for (let i = 0; i < nn; i++) if (!outside[i] && !A[i]) A[i] = 1;
+  }
+  await phase(0.86);
 
   // ---- 5. back to full resolution
   let mask: Uint8Array;
@@ -593,7 +632,7 @@ export function boneSlice(
   plane: 'axial' | 'coronal' | 'sagittal',
   index: number
 ): Uint8Array | null {
-  const { cols, rows, depth } = vol;
+  const { cols, rows, depth, zSign } = vol;
   if (plane === 'axial') {
     if (index < 0 || index >= depth) return null;
     const out = new Uint8Array(rows * cols);
@@ -604,17 +643,20 @@ export function boneSlice(
   if (plane === 'coronal') {
     if (index < 0 || index >= rows) return null;
     const out = new Uint8Array(depth * cols);
-    for (let k = 0; k < depth; k++) {
-      const src = (k * rows + index) * cols;
-      for (let i = 0; i < cols; i++) out[k * cols + i] = mask[src + i];
+    for (let py = 0; py < depth; py++) {
+      // sliceFrame flips the k axis when zSign === -1; the mask must match that orientation
+      const zIdx = zSign === 1 ? py : depth - 1 - py;
+      const src = (zIdx * rows + index) * cols;
+      for (let i = 0; i < cols; i++) out[py * cols + i] = mask[src + i];
     }
     return out;
   }
   // sagittal
   if (index < 0 || index >= cols) return null;
   const out = new Uint8Array(depth * rows);
-  for (let k = 0; k < depth; k++) {
-    for (let j = 0; j < rows; j++) out[k * rows + j] = mask[(k * rows + j) * cols + index];
+  for (let py = 0; py < depth; py++) {
+    const zIdx = zSign === 1 ? py : depth - 1 - py;
+    for (let j = 0; j < rows; j++) out[py * rows + j] = mask[(zIdx * rows + j) * cols + index];
   }
   return out;
 }

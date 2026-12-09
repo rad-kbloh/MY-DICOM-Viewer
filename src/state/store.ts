@@ -867,6 +867,7 @@ export const useStore = create<Store>()((set, get) => ({
           sz: vol.sz,
           min: vol.min,
           max: vol.max,
+          zSign: vol.zSign,
         },
         params,
         { onProgress: (p) => set((st) => (st.bone ? { bone: { ...st.bone, info: { ...(st.bone.info ?? stubInfo(params)), ms: 0, boneVoxels: Math.round(p * (st.bone?.info?.boneVoxels ?? 0)) } } } : st)) }
@@ -895,7 +896,7 @@ export const useStore = create<Store>()((set, get) => ({
       // copy so the mutated mask is a fresh reference (the MPR panes re-render from it)
       const mask = b.mask.slice();
       brushMask(
-        { data: vol.data, cols: vol.cols, rows: vol.rows, depth: vol.depth, sx: vol.sx, sy: vol.sy, sz: vol.sz, min: vol.min, max: vol.max },
+        { data: vol.data, cols: vol.cols, rows: vol.rows, depth: vol.depth, sx: vol.sx, sy: vol.sy, sz: vol.sz, min: vol.min, max: vol.max, zSign: vol.zSign },
         mask,
         b.grid,
         voxel,

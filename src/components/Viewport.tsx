@@ -467,7 +467,7 @@ export default function Viewport({ id }: { id: string }) {
     let boneOverlay: HTMLCanvasElement | null = null;
     if (volume && plane && frame && bone?.mask && bone.grid) {
       const slice = boneSlice(
-        { data: volume.data, cols: volume.cols, rows: volume.rows, depth: volume.depth, sx: volume.sx, sy: volume.sy, sz: volume.sz, min: volume.min, max: volume.max },
+        { data: volume.data, cols: volume.cols, rows: volume.rows, depth: volume.depth, sx: volume.sx, sy: volume.sy, sz: volume.sz, min: volume.min, max: volume.max, zSign: volume.zSign },
         bone.mask,
         plane,
         mprIndex
