@@ -68,6 +68,14 @@ export interface SmartBoneParams {
   bridge: number;
   /** close pinholes / gutters up to this size (mm) */
   close: number;
+  /**
+   * Seal radius (mm): dilate the bone mask (band-constrained) before hole-filling so small
+   * gaps in the cortex ring — foramina, vascular channels, sampling gaps on the decimated
+   * grid — are bridged. A sealed ring makes the marrow cavity truly enclosed, so the
+   * hole-fill captures it. Without sealing, the border flood leaks through those gaps into
+   * the marrow and marks it "outside", so it is never filled.
+   */
+  seal: number;
 }
 
 export const SMART_BONE_DEFAULTS: SmartBoneParams = {
@@ -77,6 +85,7 @@ export const SMART_BONE_DEFAULTS: SmartBoneParams = {
   minSize: 100,
   bridge: 1.5,
   close: 1,
+  seal: 2,
 };
 
 export const BONE_LOW_HU = 100;
@@ -505,11 +514,31 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
   for (let i = 0; i < nn; i++) if (!cand[i]) A[i] = 0;
   await phase(0.8);
 
-  // ---- 4b. fill holes: the marrow cavity inside the cortex is low HU (below the band)
-  // so the growth never reaches it. It is, however, fully enclosed by the bone mask, so
-  // filling the holes of the mask captures the whole bone — cortex shell plus marrow —
-  // exactly what the 3D removal should delete. Flood from every border voxel through the
-  // non-mask voxels; anything not reached is a hole (enclosed by bone) and gets filled.
+  // ---- 4b. seal the cortex ring, then fill holes
+  // Real cortex is not a perfectly sealed shell: foramina, vascular channels and
+  // sampling gaps on the decimated grid leave holes in the ring. The border flood used
+  // for hole-filling leaks through those holes into the marrow cavity, marking it
+  // "outside" and never filling it. Sealing — a band-constrained dilation of the mask —
+  // bridges those gaps so the ring is closed and the marrow becomes truly enclosed.
+  // The dilation only grows into the band (≥ lowHU), so soft tissue is never reached.
+  {
+    const sealVox: Axes = [
+      Math.min(4, Math.round(params.seal / ax)),
+      Math.min(4, Math.round(params.seal / ay)),
+      Math.min(4, Math.round(params.seal / az)),
+    ];
+    if (sealVox[0] + sealVox[1] + sealVox[2] > 0) {
+      morph('dilate', dims, A, B, sealVox, cand);
+    }
+  }
+  await phase(0.83);
+
+  // ---- 4c. fill holes: the marrow cavity inside the (now sealed) cortex is low HU
+  // (below the band) so the growth never reaches it. With the ring sealed, the marrow is
+  // fully enclosed by the bone mask, so filling the holes captures the whole bone —
+  // cortex shell plus marrow — exactly what the 3D removal should delete. Flood from every
+  // border voxel through the non-mask voxels; anything not reached is a hole (enclosed by
+  // bone) and gets filled.
   {
     const outside = new Uint8Array(nn);
     const queue = new Int32Array(Math.max(1, nn));
