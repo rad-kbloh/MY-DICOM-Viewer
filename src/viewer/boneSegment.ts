@@ -543,6 +543,11 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
   await phase(0.86);
 
   // ---- 5. back to full resolution
+  // The grid mask `A` is the single source of truth: the growth respected the band, the
+  // leak guard kept only bone-connected regions, and the hole-filling added the enclosed
+  // marrow. The expansion must copy `A` to every full-resolution voxel it represents WITHOUT
+  // re-checking the HU floor — that check would strip the low-HU marrow the hole-fill just
+  // added (it only bites when the volume is large enough to need decimation).
   let mask: Uint8Array;
   let count = 0;
   if (step === 1 && stz === 1) {
@@ -556,7 +561,7 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
       for (let j = 0; j < rows; j++) {
         const jy = kz + Math.min(ny - 1, Math.floor(j / sty)) * nx;
         for (let i = 0; i < cols; i++, o++) {
-          if (A[jy + Math.min(nx - 1, Math.floor(i / stx))] === 1 && data[o] >= low) {
+          if (A[jy + Math.min(nx - 1, Math.floor(i / stx))] === 1) {
             mask[o] = 1;
             count++;
           }
