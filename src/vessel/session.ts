@@ -120,8 +120,7 @@ export const useVessel = create<VesselStore>()((set, get) => ({
       const viewer = viewerStore;
       if (viewer) {
         const s = viewer.getState();
-        if (s.mpr) s.exitMpr();
-        if (s.vrt) s.exitVrt();
+        if (s.mpr || s.vrt) s.exitMprVrt();
       }
     } catch {
       /* store not ready */
@@ -173,7 +172,7 @@ export const useVessel = create<VesselStore>()((set, get) => ({
  * module can stand down MPR / VRT when it opens. The module never *reads* study state
  * from it — volumes still come through bridge.ts.
  */
-type ViewerStore = { getState: () => { mpr: unknown; vrt: unknown; exitMpr: () => void; exitVrt: () => void } };
+type ViewerStore = { getState: () => { mpr: unknown; vrt: unknown; exitMprVrt: () => void } };
 let viewerStore: ViewerStore | null = null;
 export function connectViewerStore(store: ViewerStore) {
   viewerStore = store;

@@ -102,7 +102,7 @@ export default function App() {
         if (e.shiftKey) {
           if (vs.open) vs.closeWorkspace();
           else vs.openWorkspace();
-        } else void (s.vrt ? s.exitVrt() : s.enterVrt());
+        } else void (s.mpr && s.vrt ? s.exitMprVrt() : s.enterMprVrt());
       }
       else if (k === 'F') s.openDialog('fusion');
       else if (lk === 'i') s.toggleInvert(id);
@@ -110,7 +110,7 @@ export default function App() {
       else if (lk === 'v') s.toggleFlip(id, 'v');
       else if (lk === 'r') s.rotateBy(id, e.shiftKey ? -90 : 90);
       else if (lk === 't') s.openDialog('tags');
-      else if (lk === 'm') void (s.mpr ? s.exitMpr() : s.enterMpr());
+      else if (lk === 'm') void (s.mpr ? s.exitMprVrt() : s.enterMprVrt());
       else if (lk === 'c' && s.mpr) s.setMprCrosshair(!s.mpr.crosshair);
       else if (lk === 'f') {
         if (!document.fullscreenElement) void document.documentElement.requestFullscreen?.();

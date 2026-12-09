@@ -115,7 +115,7 @@ of an open group to collapse it again. The old caption row is gone.
 | **Image** | Presets ▾ · Invert · Color ▾ · **│** · Overlay ▾ (text overlay, ruler, markers) · Tags |
 | **Transform** | Rotate (drag tool) · Transform ▾ (flip H/V, rotate 90° left/right, 180°, reset) · Reset |
 | **Series** | Cine ▾ · Sync ▾ |
-| **3D · Compare** | MPR · VRT · **Vessels** (vessel analysis, Shift+V) · **DSA ▾** (click = on / off; arrow = mask choice and pixel shift) · Compare ▾ (PET-CT fusion, pre/post-contrast subtraction) |
+| **3D · Compare** | **MPR/VRT** (merged 4-viewport workspace, `M`) · VRT (`Shift+V`) · **Vessels** (vessel analysis, Shift+V) · **DSA ▾** (click = on / off; arrow = mask choice and pixel shift) · Compare ▾ (PET-CT fusion, pre/post-contrast subtraction) |
 | **App** | Browser · Layout ▾ · Full screen · Settings · Help |
 
 A small **triangle at the far right of the bar** folds the entire toolbar away, leaving a
@@ -195,15 +195,17 @@ mapped onto the displayed grid in patient space, so different matrix sizes and s
 
 ## 3D views: MPR and VRT
 
-Both open **inside the main window** (not as pop-ups), replace the viewport grid while active, and
-are mutually exclusive — opening one closes the other. They share one reconstructed volume, so
-switching between them does not rebuild it. Buttons: **3D · Compare → MPR / VRT** (`M` / `Shift+V`).
+MPR and VRT are now **one merged workspace** with **four viewports**: three MPR planes (axial,
+coronal, sagittal) and one VRT (3D volume rendering) pane, laid out in a 2 × 2 grid inside the
+main window. They share a single reconstructed volume, so opening the workspace builds the
+volume once and all four panes use it. Buttons: **3D · Compare → MPR/VRT** (`M`) or **VRT**
+(`Shift+V`).
 
-### MPR
+### MPR panes
 
 * **Maximise a plane** — double-click axial, coronal or sagittal to give it the whole area;
-  double-click again (or **Restore layout** in the bar) to get the three-plane layout back.
-  Works with any mouse tool except while drawing a polygon; leaving MPR always restores the layout.
+  double-click again (or **Restore layout** in the bar) to get the four-pane layout back.
+  Works with any mouse tool except while drawing a polygon; leaving the workspace always restores the layout.
 * **Crosshair on / off** — the **Crosshair** button in the MPR bar (or `C`) shows or hides the
   crosshair lines. While it is off the planes are independent: clicking no longer moves the other
   planes (each still scrolls with the wheel), and the left button is handed to *Windowing* until
@@ -222,18 +224,10 @@ switching between them does not rebuild it. Buttons: **3D · Compare → MPR / V
   20 ms for 512 × 512); pixels outside the volume show its minimum. Video export still uses the orthogonal stacks
   (the export dialog says so while the planes are tilted).
 
-### VRT (volume rendering)
+### VRT pane
 
-A WebGL2 ray-marcher with the same two-row bar as MPR, plus a docked **settings panel** on the right
-(open by default on desktop screens, an overlay on phones; toggle it with **Settings**).
-
-| Row | Controls |
-| --- | --- |
-| 1 — look | **Preset** (look-up table) · **Settings · Spin · Reset view · PNG · Exit VRT** |
-| 2 — tool | **Rotate / Scissor** · (scissor only) **Lasso / Rect** · **Cut inside / Keep inside** · **Depth** · **Remove bone** · **Undo · Reset cuts** |
-
-The two rows have fixed content, so the 3D view keeps its size when you change tools. The volume is held
-in a 16-bit float texture, so the look-up tables work on real Hounsfield values instead of an 8-bit copy.
+A WebGL2 ray-marcher in the fourth pane. It has a compact control bar with **Rotate / Scissor**,
+**Spin**, **Reset view**, **PNG**, and **Undo / Reset cuts**.
 
 **Scissor** removes structures (ribs, table, skin…) so what lies behind them can be seen:
 
@@ -246,38 +240,50 @@ in a 16-bit float texture, so the look-up tables work on real Hounsfield values 
   Up to 255 cuts can be stacked.
 
 Mouse: drag = rotate (or draw, with the scissors — **right / middle-button drag always rotates**), wheel = zoom,
-double-click = reset the camera. The volume follows the cursor ("inverted" camera orbit); turn this off in *Settings → Mouse*.
-Touch: one finger rotates / draws, two fingers pinch to zoom. Control bars use 40 px targets on
-touch screens.
+double-click = reset the camera. The volume follows the cursor ("inverted" camera orbit).
+Touch: one finger rotates / draws, two fingers pinch to zoom.
 
-### Smart bone removal
+### Smart bone segmentation
 
-**Remove bone** (VRT bar, or *Settings → Bone removal*) strips the skeleton from the 3D view while keeping contrast-filled vessels.
-A plain HU threshold cannot do this — a bright vessel and a rib are both "bright" — so the volume is classified instead:
+**Segment bone** (in the **Bone** bar, or *Settings → Bone removal*) strips the skeleton from the 3D view while keeping
+contrast-filled vessels. A plain HU threshold cannot do this — a bright vessel and a rib are both "bright", and a fixed
+threshold always leaves a grey rind of partial-volume voxels at the bone margin — so the volume is **edge-segmented** instead:
 
-1. Voxels at or above the **threshold** are *dense* (cortical bone, or very bright contrast). With **Auto threshold** the
-   value is Otsu's split of the histogram above 100 HU (between "bright but not bone" and cortical bone).
-2. Connected dense regions bigger than **Keep small** (default 100 mm³) are removed as bone; smaller dense specks —
-   calcifications, stents, clips — are kept.
-3. Everything between 100 HU and the threshold (marrow, vessels, enhancing organs, the table, and the blurred edge of the
-   bone) is eroded by 1.5 mm to drop the thin partial-volume shells. From every exposed face of each thick region that is left,
-   a 6 mm ray is walked outward: if it reaches *substantial* bone (≥ 500 mm³) before soft tissue, the region is **marrow**
-   (enclosed by cortex → removed with the bone); if it mostly meets soft tissue it is a **vessel / organ / table** and is
-   **protected**. A vessel lying flat against bone only has the rays on its bone-facing side hit it, so it scores about
-   0.15–0.4 while marrow scores 0.95–1.0 (decision boundary 0.6, checked from 1 to 8 mm slice thickness).
-4. Bone and marrow are removed, grown by **Margin** (default 2 mm) through the unprotected band so the blurred edge goes too.
-   Only voxels ≥ 100 HU can ever be removed, so soft tissue is never touched and the margin stops where the bone's shell ends.
+1. **Seed** — voxels at or above the **threshold** are cortical bone. Connected dense regions smaller than **min size**
+   (default 100 mm³) are kept (calcifications, stents, clips).
+2. **Grow** — the seed is grown through the band (100 HU … threshold) but only across voxels whose local gradient
+   magnitude passes an **Edge** sensitivity test. The bone/soft-tissue interface is one of the sharpest edges in a CT,
+   so the growth stops at the gradient ridge — the anatomical bone margin — instead of a fixed offset. **Edge** 0 → only
+   the ridge; 1 → the whole partial-volume shell.
+3. **Close** — a morphological closing (dilate then erode, unioned with the grown set so a thin cortex is never eaten
+   away) fills pinholes and the gutters between adjacent bones (ribs, vertebrae) so the removed shell is contiguous.
+4. **Leak guard** — band-grown regions not connected to real bone (partial-volume shell bleeding into a vessel or the
+   table) are severed by a flood-fill from the seed; the seed itself is always preserved.
 
-The removed voxels are replaced by soft-tissue density, so surfaces stay closed. It is one entry on the cut stack
-(*Undo* removes it when it is the last cut; **Restore bone** takes it out from anywhere in the stack and keeps your scissor
-cuts), and it never modifies the volume that MPR uses. Changing a setting while the bone is removed re-applies it after a moment.
-It needs a CT series in Hounsfield units (the buttons are disabled for MR / PET) and takes about 2 s for a 512 × 512 × 57 volume;
-volumes above 48 million voxels are analysed on a decimated grid and expanded back to full resolution.
+**Margin** (default 3 mm) is a hard cap on how far the growth may reach past the seed. The removed voxels are replaced by
+soft-tissue density, so surfaces stay closed. The mask is applied to the VRT as a single *Bone removal* cut and is
+**replaced** (not stacked) whenever it changes, so the 3D view always reflects the current segmentation.
+
+### Fine-tuning in the MPR panes
+
+The segmented bone is shown as a translucent **amber overlay** on the MPR planes, so you can see exactly what will be
+removed and fine-tune it in 2D before it hits the 3D view.
+
+* **Bone brush** — select the **Brush** tool (or the *Bone brush* toolbar option). Drag in any MPR pane to paint a sphere
+  of the configured **Brush** radius (1–10 mm) into the mask. **Add** mode paints bone; **Subtract** mode erases it.
+  The brush only affects voxels in the band (≥ 100 HU for *Add*), so soft tissue is never deleted. Every stroke updates
+  the mask, the MPR overlay, and the VRT cut in real time.
+* **Threshold / Edge / Margin** sliders in the **Bone** bar re-segment the skeleton. Adjust them and click **Re-segment**
+  (or the brush edits accumulate on top of the current mask).
+
+It needs a CT series in Hounsfield units (the controls are disabled for MR / PET) and takes about 2 s for a 512 × 512 × 57
+volume; volumes above 48 million voxels are analysed on a decimated grid and expanded back to full resolution.
 
 Raise the threshold if bright vessels disappear (a contrast-filled vessel above the threshold is bone to the algorithm); lower
-it if bone is left behind (bone whose cortex does not reach the threshold is not recognised). Known limits: vessels inside
+it if bone is left behind. Lower **Edge** if the segmentation eats into soft tissue; raise it if bone at the margin is
+missed. Use the brush to subtract residual bone or add missed cortex. Known limits: vessels inside
 a bone canal (skull base, vertebral arteries) are enclosed by bone and go with it; the **CT table** is not bone and stays;
-very thin cortex may be missed.
+very thin cortex may be missed by the auto-seed (paint it in with the brush).
 
 ### VRT rendering settings
 

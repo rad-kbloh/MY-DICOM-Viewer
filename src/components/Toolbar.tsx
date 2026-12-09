@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import {
   Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Blend, Box, ChevronDown, ChevronUp, ChevronsUpDown, Circle, CircleHelp, Contrast, Copy, Crosshair, Cuboid, Database, Download,
   Droplets, Eye, FilePlus2, FileText, Film, FlipHorizontal2, FlipVertical2, FolderOpen, FolderPlus, Image as ImageIcon, Layers, LayoutGrid,
-  Link2, Maximize, Minimize, Minus, MousePointer2, Move, MoveUpRight, Palette, PanelLeft, Pause, Pencil, Pentagon, Play,
+  Link2, Maximize, Minimize, Minus, MousePointer2, Move, MoveUpRight, Palette, PanelLeft, Pause, Pencil, Pentagon, Play, Paintbrush,
   RefreshCw, Rotate3d, RotateCcw, RotateCw, Ruler, Search, Send, Settings, SlidersHorizontal, Spline, Square, Target, Trash2,
   TriangleRight, Type, UserPen, ZoomIn,
 } from 'lucide-react';
@@ -64,6 +64,7 @@ const ALL_TOOLS: ToolDef[] = [
   ...ROI_TOOLS,
   ...NOTE_TOOLS,
   { id: 'crosshair', label: 'MPR crosshair', icon: Crosshair },
+  { id: 'bone-brush', label: 'Bone brush', icon: Paintbrush },
 ];
 
 // ---------------------------------------------------------------------------
@@ -310,10 +311,11 @@ function LayoutPicker({ close }: { close: () => void }) {
 function MouseAssign() {
   const tools = useStore((s) => s.tools);
   const mprActive = useStore((s) => !!s.mpr);
+  const boneReady = useStore((s) => !!(s.mpr && s.vrt && s.bone?.mask));
   const setTool = useStore((s) => s.setTool);
   const setWheel = useStore((s) => s.setWheel);
   const sel = 'h-[24px] w-[150px] rounded-sm border border-[#4a5260] bg-[#1f2329] px-1 text-[12px] text-gray-200 outline-none focus:border-[#3d8bfd]';
-  const opts = ALL_TOOLS.filter((t) => t.id !== 'crosshair' || mprActive);
+  const opts = ALL_TOOLS.filter((t) => (t.id !== 'crosshair' || mprActive) && (t.id !== 'bone-brush' || boneReady));
   const row = (label: string, btn: 'left' | 'middle' | 'right') => (
     <label className="flex items-center justify-between gap-3 text-[12px] text-gray-300">
       {label}
@@ -889,14 +891,14 @@ export default function Toolbar() {
 
       {/* ───────────── 3D · COMPARE ───────────── */}
       <Cluster label="3D · Compare">
-        <TBtn icon={Box} label="MPR" title="Multiplanar reconstruction (M)" active={!!mpr} onClick={() => (mpr ? st().exitMpr() : st().enterMpr())} disabled={noImage && !mpr} />
+        <TBtn icon={Box} label="MPR/VRT" title="Multiplanar reconstruction + volume rendering in one workspace (M)" active={!!(mpr && vrt)} onClick={() => (mpr && vrt ? st().exitMprVrt() : st().enterMprVrt())} disabled={noImage && !mpr} />
         <TBtn
           icon={Cuboid}
           label="VRT"
           title="Volume rendering with scissors — 3D view in the main window (Shift+V)"
-          active={!!vrt}
-          onClick={() => (vrt ? st().exitVrt() : st().enterVrt())}
-          disabled={noImage && !mpr && !vrt}
+          active={!!(mpr && vrt)}
+          onClick={() => (mpr && vrt ? st().exitMprVrt() : st().enterMprVrt())}
+          disabled={noImage && !mpr}
         />
         <TBtn
           icon={Activity}
