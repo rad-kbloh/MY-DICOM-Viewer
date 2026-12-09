@@ -21,6 +21,7 @@ import { cursorFromRotatedPlane, frameOrientation, isRotated, mprLines, obliqueF
 import type { Frames } from '../viewer/oblique';
 import { shiftImage } from '../viewer/dsa';
 import type { Plane, Volume } from '../viewer/volume';
+import { boneSlice } from '../viewer/boneSegment';
 
 const canvasRegistry = new Map<string, HTMLCanvasElement>();
 export const getViewportCanvas = (id: string) => canvasRegistry.get(id);
@@ -69,6 +70,7 @@ const CURSORS: Partial<Record<ToolId, string>> = {
   rotate: 'alias',
   magnify: 'none',
   crosshair: 'crosshair',
+  'bone-brush': 'crosshair',
 };
 
 export default function Viewport({ id }: { id: string }) {
@@ -81,6 +83,7 @@ export default function Viewport({ id }: { id: string }) {
   const mpr = useStore((s) => s.mpr);
   const leftTool = useStore((s) => s.tools.left);
   const selected = useStore((s) => s.selected);
+  const bone = useStore((s) => s.bone);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -458,6 +461,40 @@ export default function Viewport({ id }: { id: string }) {
       off = o;
     }
 
+    // ---- bone segmentation overlay (MPR panes only) ----
+    // Build a same-resolution canvas from the 2D slice of the bone mask so it is drawn
+    // with exactly the same view transform as the image, under the lines and annotations.
+    let boneOverlay: HTMLCanvasElement | null = null;
+    if (volume && plane && frame && bone?.mask && bone.grid) {
+      const slice = boneSlice(
+        { data: volume.data, cols: volume.cols, rows: volume.rows, depth: volume.depth, sx: volume.sx, sy: volume.sy, sz: volume.sz, min: volume.min, max: volume.max },
+        bone.mask,
+        plane,
+        mprIndex
+      );
+      if (slice && slice.length === frame.cols * frame.rows) {
+        const bc = document.createElement('canvas');
+        bc.width = frame.cols;
+        bc.height = frame.rows;
+        const bg = bc.getContext('2d')!;
+        const img = bg.createImageData(frame.cols, frame.rows);
+        // bone colour: warm amber so it reads against the greyscale CT and the plane accents
+        const r = 0xff;
+        const g = 0xb0;
+        const b = 0x30;
+        for (let i = 0; i < slice.length; i++) {
+          const v = slice[i];
+          const o = i * 4;
+          img.data[o] = r;
+          img.data[o + 1] = g;
+          img.data[o + 2] = b;
+          img.data[o + 3] = v ? 220 : 0;
+        }
+        bg.putImageData(img, 0, 0);
+        boneOverlay = bc;
+      }
+    }
+
     // The colour bar must mirror the very window that was painted, on every repaint
     // (WC/WW drags, palette, SUV factor, on/off) — so publish it here. It is keyed off
     // vp.fusion and not off layerResampled: scrolling briefly leaves the next PET frame
@@ -526,6 +563,8 @@ export default function Viewport({ id }: { id: string }) {
         petScaleOn && fusionScaleLive && fusionUnitLive
           ? { ov: { lo: fusionScaleLive.lo, hi: fusionScaleLive.hi, unit: fusionUnitLive, absolute: fusionAbsLive, palette: fusionScaleLive.palette, alpha: fusionScaleLive.alpha }, kind: fusionKindLive }
           : null,
+      boneOverlay,
+      boneColor: '#ffb030',
     });
     petBoxRef.current = drawn.petBox;
   });
@@ -703,6 +742,27 @@ export default function Viewport({ id }: { id: string }) {
     return x >= b.hit.x && x <= b.hit.x + b.hit.w && y >= b.hit.y && y <= b.hit.y + b.hit.h;
   };
 
+  /** screen point → volume voxel for the current MPR plane (used by the bone brush) */
+  const screenToVoxel = (x: number, y: number): { i: number; j: number; k: number } | null => {
+    const L = latest.current;
+    if (!L.volume || !plane || !mpr) return null;
+    const p = toImage(x, y);
+    if (!p) return null;
+    const c = isRotated(mpr.frames, L.volume.zSign)
+      ? cursorFromRotatedPlane(L.volume, plane, mpr.frames, mpr.cursor, p.x, p.y)
+      : cursorFromPlane(L.volume, plane, mpr.cursor, p.x, p.y);
+    return { i: c.i, j: c.j, k: c.k };
+  };
+
+  const brushAtScreen = (x: number, y: number) => {
+    const st = useStore.getState();
+    const v = st.bone;
+    if (!v?.mask || !v.grid) return;
+    const voxel = screenToVoxel(x, y);
+    if (!voxel) return;
+    st.brushAt(voxel, v.brushSize, v.brush);
+  };
+
   const onPointerDown = (e: RPointerEvent<HTMLDivElement>) => {
     if (e.button > 2) return;
     const st = useStore.getState();
@@ -732,6 +792,10 @@ export default function Viewport({ id }: { id: string }) {
     const v = st.viewports[id];
     const d: Drag = { tool, x0: x, y0: y, lx: x, ly: y, acc: 0, wl0: L.wl, ang0: 0, rot0: v.rotation, polyline: false };
     dragRef.current = d;
+    if (tool === 'bone-brush') {
+      brushAtScreen(x, y);
+      return;
+    }
     if (isMeasureTool(tool)) annDown(d, x, y, tool);
     else if (tool === 'rotate') d.ang0 = Math.atan2(y - (L.size.h / 2 + v.panY), x - (L.size.w / 2 + v.panX));
     else if (tool === 'magnify') setMag({ x, y });
@@ -815,6 +879,9 @@ export default function Viewport({ id }: { id: string }) {
       case 'crosshair':
         if (d.obl) rotateDrag(d, x, y, e.shiftKey);
         else crosshairAt(x, y);
+        break;
+      case 'bone-brush':
+        brushAtScreen(x, y);
         break;
       default: {
         if (d.polyline) {

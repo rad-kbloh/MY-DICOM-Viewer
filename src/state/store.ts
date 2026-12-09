@@ -13,12 +13,15 @@ import { isRotated, moveAlongNormal, mprLines, nativeFrames, obliqueFrame, rotat
 import type { Frames } from '../viewer/oblique';
 import { DSA_SHIFT_MAX, shiftImage } from '../viewer/dsa';
 import { autoBoneThreshold, computeBoneMask } from '../viewer/boneRemoval';
+import { segmentBone, brushMask, BONE_LOW_HU } from '../viewer/boneSegment';
+import type { SmartBoneInfo, SmartBoneParams } from '../viewer/boneSegment';
+import { SMART_BONE_DEFAULTS } from '../viewer/boneSegment';
 import type { Cursor, Plane, SlabMode, Volume } from '../viewer/volume';
 import { autoWindow, fullWindow, nuclearWindow } from '../viewer/render';
 import { WL_PRESETS } from '../viewer/presets';
 import { cross, dot, norm3 } from '../viewer/math';
 
-export type ToolId = 'wl' | 'scroll' | 'zoom' | 'pan' | 'rotate' | 'magnify' | 'crosshair' | AnnType;
+export type ToolId = 'wl' | 'scroll' | 'zoom' | 'pan' | 'rotate' | 'magnify' | 'crosshair' | 'bone-brush' | AnnType;
 export type WheelTool = 'scroll' | 'zoom' | 'none';
 export type DialogId = 'tags' | 'wl' | 'help' | 'settings' | 'about' | 'query' | 'patient' | 'video' | 'fusion' | null;
 
@@ -168,6 +171,16 @@ interface Store {
   sync: { scroll: 'off' | 'position' | 'index'; wl: boolean; view: boolean };
   mpr: MprState | null;
   vrt: VrtState | null;
+  /** smart bone segmentation shared between the MPR panes (editing) and the VRT pane (applying) */
+  bone: {
+    mask: Uint8Array | null;
+    grid: { nx: number; ny: number; nz: number; stx: number; sty: number; stz: number } | null;
+    info: SmartBoneInfo | null;
+    params: SmartBoneParams;
+    brush: 'add' | 'subtract';
+    brushSize: number;
+    dirty: boolean;
+  } | null;
   ui: {
     panel: boolean;
     dialog: DialogId;
@@ -227,21 +240,43 @@ interface Store {
   toast: (text: string, kind?: 'info' | 'error' | 'success') => void;
   setBusy: (b: { text: string; progress: number } | null) => void;
   setTextDialog: (t: { key: string; x: number; y: number } | null) => void;
-  // MPR
-  enterMpr: () => Promise<void>;
-  exitMpr: () => void;
+  // MPR / VRT (merged into a single 4-viewport workspace)
+  enterMprVrt: () => Promise<void>;
+  exitMprVrt: () => void;
   setMprCrosshair: (on: boolean) => void;
   setMprOblique: (on: boolean) => void;
   setMprFrames: (frames: Frames) => void;
   resetMprOblique: () => void;
   moveMprPlane: (id: string, steps: number) => void;
-  enterVrt: () => Promise<void>;
-  exitVrt: () => void;
   setCursor: (c: Cursor) => void;
   setSlab: (patch: Partial<{ n: number; mode: SlabMode }>) => void;
+  // smart bone segmentation
+  runBone: () => Promise<void>;
+  setBoneParams: (patch: Partial<SmartBoneParams>) => void;
+  setBoneBrush: (mode: 'add' | 'subtract') => void;
+  setBoneBrushSize: (mm: number) => void;
+  /** paint a sphere at a volume coordinate into the bone mask (brush ROI) */
+  brushAt: (voxel: { i: number; j: number; k: number }, radiusMm: number, mode: 'add' | 'subtract') => void;
+  /** re-run the VRT bone cut after the mask changes */
+  applyBoneToVrt: () => void;
 }
 
 const sameFoR = (a: Series, b: Series) => !!a.frameOfReference && a.frameOfReference === b.frameOfReference;
+
+/** a placeholder BoneInfo used before the first segmentation finishes */
+const stubInfo = (p: SmartBoneParams): SmartBoneInfo => ({
+  threshold: p.threshold,
+  lowHU: BONE_LOW_HU,
+  edge: p.edge,
+  boneVoxels: 0,
+  percent: 0,
+  boneParts: 0,
+  smallKept: 0,
+  grownVoxels: 0,
+  step: 1,
+  rimHU: 0,
+  ms: 0,
+});
 
 export const useStore = create<Store>()((set, get) => ({
   studies: [],
@@ -261,6 +296,7 @@ export const useStore = create<Store>()((set, get) => ({
   sync: { scroll: 'position', wl: false, view: false },
   mpr: null,
   vrt: null,
+  bone: null,
   ui: { panel: typeof window === 'undefined' || window.innerWidth >= 768, dialog: null, dialogPayload: null, busy: null, toast: null, textDialog: null },
 
   ingest: (insts) => {
@@ -293,7 +329,7 @@ export const useStore = create<Store>()((set, get) => ({
     clearVolumeCache();
     const viewports: Record<string, VP> = {};
     for (const id of Object.keys(get().viewports)) viewports[id] = newVP(id);
-    set({ studies: [], viewports, annotations: {}, selected: null, drawing: null, mpr: null, vrt: null, maximized: null, cine: { ...get().cine, playing: false } });
+    set({ studies: [], viewports, annotations: {}, selected: null, drawing: null, mpr: null, vrt: null, bone: null, maximized: null, cine: { ...get().cine, playing: false } });
   },
 
   setLayout: (rows, cols) => {
@@ -720,17 +756,24 @@ export const useStore = create<Store>()((set, get) => ({
   setBusy: (b) => set((s) => ({ ui: { ...s.ui, busy: b } })),
   setTextDialog: (t) => set((s) => ({ ui: { ...s.ui, textDialog: t } })),
 
-  enterMpr: async () => {
+  // ──────────────────────────────────────────────────────────────────────────────
+  // Merged MPR/VRT workspace: one volume, four viewports (3 MPR + 1 VRT).
+  // The MPR panes drive the cursor / slab / oblique planes and let the user paint
+  // the bone mask; the VRT pane renders the volume and applies the mask as a cut.
+  // ──────────────────────────────────────────────────────────────────────────────
+  enterMprVrt: async () => {
     const s = get();
-    if (s.mpr) return;
-    if (s.vrt) set({ vrt: null });
+    if (s.mpr && s.vrt) return; // already open
+    // leaving the other mode first so the volume cache and viewports are clean
+    if (s.mpr) get().exitMprVrt();
     let vp = s.viewports[s.activeId];
     if (!vp?.seriesUid) vp = s.gridIds.map((id) => s.viewports[id]).find((v) => v.seriesUid) as VP;
     const series = findSeries(s.studies, vp?.seriesUid ?? null);
-    if (!series) return get().toast('Load a series first to use MPR', 'error');
+    if (!series) return get().toast('Load a series first to use MPR / VRT', 'error');
+    const seriesUid = series.uid;
     set({
       mpr: {
-        seriesUid: series.uid,
+        seriesUid,
         status: 'loading',
         progress: 0,
         volume: null,
@@ -741,34 +784,43 @@ export const useStore = create<Store>()((set, get) => ({
         frames: nativeFrames(1),
         obliqueMode: false,
       },
+      vrt: { seriesUid, status: 'loading', progress: 0, volume: null },
+      bone: null,
       maximized: null,
       cine: { ...s.cine, playing: false },
     });
     try {
       const vol = await getVolume(series, (p) => {
         const m = get().mpr;
+        const v = get().vrt;
         if (m && m.status === 'loading') set({ mpr: { ...m, progress: p } });
+        if (v && v.status === 'loading') set({ vrt: { ...v, progress: p } });
       });
-      if (!get().mpr) return; // cancelled
+      if (!get().mpr || !get().vrt) return; // cancelled
       const cursor = { i: Math.floor(vol.cols / 2), j: Math.floor(vol.rows / 2), k: Math.floor(vol.depth / 2) };
       const viewports = { ...get().viewports };
       for (const id of MPR_IDS) viewports[id] = newVP(id, MPR_PLANES[id]);
       set((st) => ({
         viewports,
         mpr: { ...st.mpr!, status: 'ready', volume: vol, cursor, frames: nativeFrames(vol.zSign), obliqueMode: false },
+        vrt: { ...st.vrt!, status: 'ready', progress: 1, volume: vol },
         activeId: 'm-axial',
         prevLeft: st.tools.left,
         tools: { ...st.tools, left: 'crosshair' },
       }));
+      // auto-run bone segmentation on a CT so the VRT pane has the cut ready
+      if (vol.unit === 'HU') void get().runBone();
     } catch (e) {
-      set({ mpr: null });
-      get().toast(`MPR failed: ${(e as Error).message}`, 'error');
+      set({ mpr: null, vrt: null });
+      get().toast(`MPR / VRT failed: ${(e as Error).message}`, 'error');
     }
   },
 
-  exitMpr: () =>
+  exitMprVrt: () =>
     set((s) => ({
       mpr: null,
+      vrt: null,
+      bone: null,
       maximized: null,
       activeId: s.gridIds[0],
       tools: { ...s.tools, left: s.prevLeft ?? (s.tools.left === 'crosshair' ? 'wl' : s.tools.left) },
@@ -794,35 +846,80 @@ export const useStore = create<Store>()((set, get) => ({
       return { mpr: { ...s.mpr, crosshair: on, obliqueMode: on ? s.mpr.obliqueMode : false, restoreTool }, tools };
     }),
 
-  enterVrt: async () => {
+  // ──────────────────────────────────────────────────────────────────────────────
+  // Smart bone segmentation
+  // ──────────────────────────────────────────────────────────────────────────────
+  runBone: async () => {
     const s = get();
-    if (s.vrt) return;
-    const mprUid = s.mpr?.seriesUid;
-    if (s.mpr) get().exitMpr();
-    const t = get();
-    let vp = t.viewports[t.activeId];
-    if (!vp?.seriesUid) vp = t.gridIds.map((id) => t.viewports[id]).find((v) => v.seriesUid) as VP;
-    const series = findSeries(t.studies, mprUid ?? vp?.seriesUid ?? null);
-    if (!series) return get().toast('Load a series first to use VRT', 'error');
-    set({
-      vrt: { seriesUid: series.uid, status: 'loading', progress: 0, volume: null },
-      maximized: null,
-      cine: { ...t.cine, playing: false },
-    });
+    const vol = s.vrt?.volume ?? s.mpr?.volume ?? null;
+    if (!vol || vol.unit !== 'HU') return;
+    set((st) => ({ bone: st.bone ? { ...st.bone, mask: null, info: null } : st.bone }));
     try {
-      const vol = await getVolume(series, (p) => {
-        const v = get().vrt;
-        if (v && v.status === 'loading') set({ vrt: { ...v, progress: p } });
-      });
-      if (!get().vrt) return; // cancelled while loading
-      set((st) => ({ vrt: { ...st.vrt!, status: 'ready', progress: 1, volume: vol } }));
+      const params = s.bone?.params ?? { ...SMART_BONE_DEFAULTS };
+      const res = await segmentBone(
+        {
+          data: vol.data,
+          cols: vol.cols,
+          rows: vol.rows,
+          depth: vol.depth,
+          sx: vol.sx,
+          sy: vol.sy,
+          sz: vol.sz,
+          min: vol.min,
+          max: vol.max,
+        },
+        params,
+        { onProgress: (p) => set((st) => (st.bone ? { bone: { ...st.bone, info: { ...(st.bone.info ?? stubInfo(params)), ms: 0, boneVoxels: Math.round(p * (st.bone?.info?.boneVoxels ?? 0)) } } } : st)) }
+      );
+      set((st) => ({ bone: { mask: res.mask, grid: res.grid, info: res.info, params: st.bone?.params ?? params, brush: st.bone?.brush ?? 'add', brushSize: st.bone?.brushSize ?? 4, dirty: true } }));
+      get().applyBoneToVrt();
+      get().toast(`Bone segmentation: ${res.info.boneParts} part${res.info.boneParts !== 1 ? 's' : ''}, ${res.info.percent.toFixed(1)} %`, 'success');
     } catch (e) {
-      set({ vrt: null });
-      get().toast(`VRT failed: ${(e as Error).message}`, 'error');
+      if ((e as Error).name === 'AbortError') return;
+      get().toast(`Bone segmentation failed: ${(e as Error).message}`, 'error');
     }
   },
 
-  exitVrt: () => set({ vrt: null }),
+  setBoneParams: (patch) =>
+    set((s) => (s.bone ? { bone: { ...s.bone, params: { ...s.bone.params, ...patch }, dirty: true } } : s)),
+
+  setBoneBrush: (mode) => set((s) => (s.bone ? { bone: { ...s.bone, brush: mode } } : s)),
+
+  setBoneBrushSize: (mm) => set((s) => (s.bone ? { bone: { ...s.bone, brushSize: mm } } : s)),
+
+  brushAt: (voxel, radiusMm, mode) =>
+    set((s) => {
+      const b = s.bone;
+      const vol = s.vrt?.volume ?? s.mpr?.volume ?? null;
+      if (!b?.mask || !b.grid || !vol) return s;
+      // copy so the mutated mask is a fresh reference (the MPR panes re-render from it)
+      const mask = b.mask.slice();
+      brushMask(
+        { data: vol.data, cols: vol.cols, rows: vol.rows, depth: vol.depth, sx: vol.sx, sy: vol.sy, sz: vol.sz, min: vol.min, max: vol.max },
+        mask,
+        b.grid,
+        voxel,
+        radiusMm,
+        mode
+      );
+      const prev = b.info;
+      const count = mask.reduce((a, v) => a + v, 0);
+      const N = vol.cols * vol.rows * vol.depth;
+      return {
+        bone: {
+          ...b,
+          mask,
+          info: { ...(prev ?? stubInfo(b.params)), boneVoxels: count, percent: (100 * count) / N },
+          dirty: true,
+        },
+      };
+    }),
+
+  applyBoneToVrt: () => {
+    // the VRT pane subscribes to bone.dirty and applies the mask itself; this hook
+    // exists so the toolbar can force a re-apply after parameter changes
+    set((s) => (s.bone ? { bone: { ...s.bone, dirty: true } } : s));
+  },
 
   setMprOblique: (on) =>
     set((s) => {
@@ -876,7 +973,7 @@ if (typeof window !== 'undefined' && /[?&]debug\b/.test(window.location.search))
   (window as unknown as { __getFrame: typeof getFrame }).__getFrame = getFrame;
   (window as unknown as { __fusion: unknown }).__fusion = { resampleHU, matchSlice, getOverlayWL };
   (window as unknown as { __nuclear: unknown }).__nuclear = { detectNuclear, seriesQuant, quantUnit };
-  (window as unknown as { __bone: unknown }).__bone = { computeBoneMask, autoBoneThreshold };
+  (window as unknown as { __bone: unknown }).__bone = { computeBoneMask, autoBoneThreshold, segmentBone, brushMask };
   (window as unknown as { __mpr: unknown }).__mpr = { nativeFrames, rotateFrames, obliqueFrame, sliceFrame, mprLines, shiftImage };
 }
 

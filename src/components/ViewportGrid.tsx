@@ -1,7 +1,7 @@
-import { Crosshair, Maximize2, Minimize2, Rotate3d } from 'lucide-react';
+import { Crosshair, Maximize2, Minimize2, Rotate3d, Bone, Paintbrush, Minus, Plus } from 'lucide-react';
 import { useStore, MPR_IDS, PLANE_COLORS } from '../state/store';
 import Viewport from './Viewport';
-import VrtWorkspace from './VrtWorkspace';
+import VrtPane from './VrtPane';
 import VesselWorkspace from '../vessel/VesselWorkspace';
 import { useVessel } from '../vessel/session';
 import { isRotated } from '../viewer/oblique';
@@ -11,7 +11,7 @@ import { findSeries } from '../dicom/library';
 function MprBar() {
   const mpr = useStore((s) => s.mpr)!;
   const setSlab = useStore((s) => s.setSlab);
-  const exit = useStore((s) => s.exitMpr);
+  const exit = useStore((s) => s.exitMprVrt);
   const setCursor = useStore((s) => s.setCursor);
   const studies = useStore((s) => s.studies);
   const setCross = useStore((s) => s.setMprCrosshair);
@@ -87,20 +87,113 @@ function MprBar() {
         Center crosshair
       </Btn>
       {maxPlane ? (
-        <Btn onClick={() => toggleMax(maxPlane)} ariaLabel="Restore planes" title="Back to the three-plane layout (double-click the plane)">
+        <Btn onClick={() => toggleMax(maxPlane)} ariaLabel="Restore planes" title="Back to the four-pane layout (double-click the plane)">
           <span className="flex items-center gap-1.5">
             <Minimize2 size={13} /> Restore layout
           </span>
         </Btn>
       ) : (
         <span className="hidden items-center gap-1 text-[11px] text-gray-500 lg:flex">
-          <Maximize2 size={11} /> {mpr.obliqueMode ? 'drag a crosshair line to tilt the other planes' : 'double-click a plane to maximise it'}
+          <Maximize2 size={11} /> double-click a plane to maximise it
         </span>
       )}
       <div className="flex-1" />
-      <Btn onClick={exit} primary ariaLabel="Exit MPR">
-        Exit MPR
+      <Btn onClick={exit} primary ariaLabel="Exit MPR/VRT">
+        Exit MPR/VRT
       </Btn>
+    </div>
+  );
+}
+
+function BoneBar() {
+  const bone = useStore((s) => s.bone);
+  const vol = useStore((s) => s.mpr?.volume ?? null);
+  const runBone = useStore((s) => s.runBone);
+  const setBoneParams = useStore((s) => s.setBoneParams);
+  const setBoneBrush = useStore((s) => s.setBoneBrush);
+  const setBoneBrushSize = useStore((s) => s.setBoneBrushSize);
+  const brush = useStore((s) => s.tools.left === 'bone-brush');
+  const setTool = useStore((s) => s.setTool);
+  const isCT = !!vol && vol.unit === 'HU';
+  const p = bone?.params ?? { threshold: 300, edge: 0.5, margin: 3, minSize: 100, bridge: 1.5, close: 1 };
+  const info = bone?.info;
+  const hasMask = !!bone?.mask;
+  return (
+    <div className="touch-bar flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-black bg-[#1f242b] px-3 py-1.5 text-[11.5px] text-gray-300">
+      <span className="flex items-center gap-1.5 font-semibold text-white">
+        <Bone size={13} /> Bone
+      </span>
+      {!isCT ? (
+        <span className="text-amber-400">Bone removal needs a CT series (Hounsfield units)</span>
+      ) : (
+        <>
+          <button
+            onClick={() => runBone()}
+            disabled={!!bone && !bone.mask === false && false}
+            className="flex items-center gap-1.5 rounded-sm border border-[#4a5260] bg-[#363c46] px-2.5 py-0.5 text-[11.5px] text-gray-100 hover:bg-[#4a5260]"
+            title="Auto-detect bone margins and segment the skeleton"
+          >
+            {hasMask ? 'Re-segment' : 'Segment bone'}
+          </button>
+          {info && (
+            <span className="tabular-nums text-gray-400" data-bone-info>
+              {info.boneParts} part{info.boneParts !== 1 ? 's' : ''} · {info.percent.toFixed(1)}% · {info.boneVoxels.toLocaleString()} vox · rim {Math.round(info.rimHU)} HU
+            </span>
+          )}
+          <div className="mx-1 h-5 w-px bg-[#3b424d]" />
+          <label className="flex items-center gap-1.5">
+            Threshold
+            <input type="range" min={150} max={1500} step={5} value={p.threshold} onChange={(e) => setBoneParams({ threshold: +e.target.value })} className="w-24 accent-[#3d8bfd]" />
+            <span className="w-12 tabular-nums text-gray-100">{p.threshold}</span>
+          </label>
+          <label className="flex items-center gap-1.5">
+            Edge
+            <input type="range" min={0} max={1} step={0.05} value={p.edge} onChange={(e) => setBoneParams({ edge: +e.target.value })} className="w-20 accent-[#3d8bfd]" />
+            <span className="w-10 tabular-nums text-gray-100">{p.edge.toFixed(2)}</span>
+          </label>
+          <label className="flex items-center gap-1.5">
+            Margin
+            <input type="range" min={0} max={8} step={0.5} value={p.margin} onChange={(e) => setBoneParams({ margin: +e.target.value })} className="w-20 accent-[#3d8bfd]" />
+            <span className="w-12 tabular-nums text-gray-100">{p.margin.toFixed(1)} mm</span>
+          </label>
+          <div className="mx-1 h-5 w-px bg-[#3b424d]" />
+          <div className="flex overflow-hidden rounded-sm border border-[#4a5260]">
+            <button
+              className={`flex items-center gap-1 px-2 py-0.5 text-[11px] ${bone?.brush === 'add' ? 'bg-[#3d8bfd] text-white' : 'bg-[#2a2f37] text-gray-200 hover:bg-[#3a4150]'}`}
+              onClick={() => setBoneBrush('add')}
+              disabled={!hasMask}
+              title="Add voxels to the bone segmentation"
+            >
+              <Plus size={11} /> Add
+            </button>
+            <button
+              className={`flex items-center gap-1 px-2 py-0.5 text-[11px] ${bone?.brush === 'subtract' ? 'bg-[#e05a5a] text-white' : 'bg-[#2a2f37] text-gray-200 hover:bg-[#3a4150]'}`}
+              onClick={() => setBoneBrush('subtract')}
+              disabled={!hasMask}
+              title="Remove voxels from the bone segmentation"
+            >
+              <Minus size={11} /> Subtract
+            </button>
+          </div>
+          <label className="flex items-center gap-1.5">
+            Brush
+            <input type="range" min={1} max={10} step={0.5} value={bone?.brushSize ?? 4} onChange={(e) => setBoneBrushSize(+e.target.value)} className="w-20 accent-[#3d8bfd]" />
+            <span className="w-12 tabular-nums text-gray-100">{(bone?.brushSize ?? 4).toFixed(1)} mm</span>
+          </label>
+          <Btn
+            onClick={() => setTool('left', 'bone-brush')}
+            pressed={brush}
+            disabled={!hasMask}
+            ariaLabel="Bone brush tool"
+            title="Paint bone segmentation in the MPR panes (Add / Subtract mode above)"
+            className={brush ? '!border-[#3d8bfd] !bg-[#3d8bfd]/25' : ''}
+          >
+            <span className="flex items-center gap-1">
+              <Paintbrush size={12} /> Brush
+            </span>
+          </Btn>
+        </>
+      )}
     </div>
   );
 }
@@ -111,24 +204,23 @@ export default function ViewportGrid() {
   const maximized = useStore((s) => s.maximized);
   const mpr = useStore((s) => s.mpr);
   const vrt = useStore((s) => s.vrt);
-  // additive hook: the vessel-analysis workspace is its own module with its own store
   const vesselOpen = useVessel((s) => s.open);
 
   if (vesselOpen) return <VesselWorkspace />;
-  if (vrt) return <VrtWorkspace />;
 
-  const maxPlane = mpr && maximized && (MPR_IDS as readonly string[]).includes(maximized) ? maximized : null;
-
-  if (mpr) {
+  // merged MPR/VRT workspace: 3 MPR planes + 1 VRT pane in a 2×2 grid
+  if (mpr && vrt) {
+    const maxPlane = maximized && (MPR_IDS as readonly string[]).includes(maximized) ? maximized : null;
     return (
       <div className="flex h-full min-h-0 w-full flex-col">
         <MprBar />
+        <BoneBar />
         <div className="relative min-h-0 flex-1 bg-[#0b0d10] p-[2px]">
-          {mpr.status === 'loading' ? (
+          {mpr.status === 'loading' || vrt.status === 'loading' ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 text-gray-300">
               <div className="text-sm">Building volume…</div>
               <div className="h-1.5 w-64 overflow-hidden rounded bg-[#2a2f37]">
-                <div className="h-full bg-[#3d8bfd] transition-all" style={{ width: `${Math.round(mpr.progress * 100)}%` }} />
+                <div className="h-full bg-[#3d8bfd] transition-all" style={{ width: `${Math.round((mpr.progress + vrt.progress) / 2 * 100)}%` }} />
               </div>
             </div>
           ) : maxPlane ? (
@@ -136,11 +228,12 @@ export default function ViewportGrid() {
               <Viewport key={`max-${maxPlane}`} id={maxPlane} />
             </div>
           ) : (
-            <div className="grid h-full w-full gap-[2px]" style={{ gridTemplateColumns: '3fr 2fr', gridTemplateRows: 'minmax(0,1fr) minmax(0,1fr)' }}>
-              <div className="row-span-2 flex min-h-0 min-w-0">
-                <div className="min-h-0 min-w-0 flex-1 [&>div]:h-full [&>div]:w-full">
-                  <Viewport id={MPR_IDS[0]} />
-                </div>
+            <div className="grid h-full w-full gap-[2px]" style={{ gridTemplateColumns: '1.25fr 1fr', gridTemplateRows: 'minmax(0,1fr) minmax(0,1fr)' }}>
+              <div className="min-h-0 min-w-0 [&>div]:h-full [&>div]:w-full">
+                <Viewport id={MPR_IDS[0]} />
+              </div>
+              <div className="min-h-0 min-w-0">
+                <VrtPane key="vrt" />
               </div>
               <div className="min-h-0 min-w-0 [&>div]:h-full [&>div]:w-full">
                 <Viewport id={MPR_IDS[1]} />

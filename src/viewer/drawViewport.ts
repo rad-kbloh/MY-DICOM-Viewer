@@ -46,6 +46,10 @@ export interface DrawParams {
   accent: string | null;
   /** PET / SPECT colour scale: null when the overlay is off or has no measurement */
   petScale: { ov: OverlayWL; kind: string } | null;
+  /** bone segmentation mask rendered as a translucent colour overlay (MPR panes) */
+  boneOverlay: HTMLCanvasElement | null;
+  /** colour used for the bone overlay */
+  boneColor: string;
 }
 
 const TEXT = '#f4eab4';
@@ -176,6 +180,12 @@ export function drawViewport(ctx: CanvasRenderingContext2D, p: DrawParams): { ru
     ctx.imageSmoothingEnabled = p.smooth;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(p.img, 0, 0);
+    // the bone segmentation overlay sits directly on the image, under lines / annotations / ruler
+    if (p.boneOverlay) {
+      ctx.globalAlpha = 0.55;
+      ctx.drawImage(p.boneOverlay, 0, 0);
+      ctx.globalAlpha = 1;
+    }
     ctx.restore();
 
     // the PET colour scale goes down first: annotations, the millimetre ruler and the
