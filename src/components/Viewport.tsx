@@ -6,7 +6,7 @@ import { findSeries } from '../dicom/library';
 import { getFrame } from '../dicom/decode';
 import type { Frame, ImageRef } from '../dicom/types';
 import { apply, inverse, orientationLabels, planeIntersection, planeNormal, viewMatrix } from '../viewer/math';
-import { blendOverlay, getOverlayWL, matchSlice, resampleHU, resampleKey, setOverlayWL } from '../viewer/fusion';
+import { blendOverlay, matchSlice, resampleHU, resampleKey, setOverlayWL } from '../viewer/fusion';
 import type { OverlayWL } from '../viewer/fusion';
 import type { ScaleBox } from '../viewer/petScale';
 import { quantUnit, seriesQuant, toDisplay } from '../dicom/pet';
@@ -459,8 +459,10 @@ export default function Viewport({ id }: { id: string }) {
     }
 
     // The colour bar must mirror the very window that was painted, on every repaint
-    // (WC/WW drags, palette, SUV factor, on/off) — so publish it here, unconditionally.
-    if (frame && layerMode === 'fusion' && vp.fusion && layerResampled && vp.fusionScale) {
+    // (WC/WW drags, palette, SUV factor, on/off) — so publish it here. It is keyed off
+    // vp.fusion and not off layerResampled: scrolling briefly leaves the next PET frame
+    // undecoded, and clearing the entry there is what used to make the bar flicker out.
+    if (frame && layerMode === 'fusion' && vp.fusion && vp.fusionScale) {
       setOverlayWL(id, {
         lo: vp.fusion.wc - vp.fusion.ww / 2,
         hi: vp.fusion.wc + vp.fusion.ww / 2,
@@ -712,11 +714,14 @@ export default function Viewport({ id }: { id: string }) {
     // dragging the PET colour scale moves (or, near its ends, widens) the overlay window
     const b = petBoxRef.current;
     if (e.button === 0 && b && petScaleHit(x, y)) {
-      const ov = getOverlayWL(id);
-      if (ov) {
+      // read the window from the store, the same source the bar and the blend use:
+      // the overlay cache is only filled after a paint and can lag a scroll
+      const fus = st.viewports[id]?.fusion;
+      if (fus) {
+        const span = Math.max(fus.ww, 1e-6);
         e.currentTarget.setPointerCapture(e.pointerId);
         e.preventDefault();
-        petDrag.current = { y0: y, wc0: ov.lo + (ov.hi - ov.lo) / 2, ww0: ov.hi - ov.lo, span: ov.hi - ov.lo, h: Math.max(1, b.h) };
+        petDrag.current = { y0: y, wc0: fus.wc, ww0: span, span, h: Math.max(1, b.h) };
         return;
       }
     }
@@ -889,10 +894,25 @@ export default function Viewport({ id }: { id: string }) {
     }
   };
 
-  const scaleBar = !!(!plane && vp.fusion && layerResampled && layerQuant?.info.kind && !error);
-  // the window that was really blended last time — the very same numbers the bar prints
+  // The bar mirrors vp.fusion — the very window the blend uses — so it is derived here,
+  // during render, instead of being read back from the cache the paint effect writes.
+  // That cache is only updated *after* a commit, so deriving from it meant a freshly
+  // loaded slice (i.e. every scroll step) rendered the bar with the previous value and
+  // then published null; because publishing does not re-render, the bar stayed gone.
+  // It also no longer depends on layerResampled: the bar is about the window, not the
+  // pixels, so it must not blink out while the next PET frame is still decoding.
+  const scaleBar = !!(!plane && vp.fusion && layerQuant?.info.kind && !error);
   const petScaleOn = scaleBar && vp.fusionScale;
-  const fusionScaleLive: OverlayWL | null = petScaleOn ? getOverlayWL(id) : null;
+  const fusionScaleLive: OverlayWL | null = petScaleOn && vp.fusion && layerQuant
+    ? {
+        lo: vp.fusion.wc - vp.fusion.ww / 2,
+        hi: vp.fusion.wc + vp.fusion.ww / 2,
+        unit: layerUnit,
+        absolute: !!layerQuant.needsSuv,
+        palette: vp.fusion.palette,
+        alpha: vp.fusion.opacity,
+      }
+    : null;
   const fusionUnitLive = fusionScaleLive?.unit ?? '';
   const fusionAbsLive = fusionScaleLive?.absolute ?? false;
   const fusionKindLive = layerQuant?.info.kind === 'NM' ? 'SPECT' : 'PET';
