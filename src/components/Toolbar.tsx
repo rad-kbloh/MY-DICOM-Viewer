@@ -311,7 +311,7 @@ function LayoutPicker({ close }: { close: () => void }) {
 function MouseAssign() {
   const tools = useStore((s) => s.tools);
   const mprActive = useStore((s) => !!s.mpr);
-  const boneReady = useStore((s) => !!(s.mpr && s.bone?.mask));
+  const boneReady = useStore((s) => !!(s.mpr && s.bone?.mask && s.bone.seriesUid === s.mpr.seriesUid));
   const setTool = useStore((s) => s.setTool);
   const setWheel = useStore((s) => s.setWheel);
   const sel = 'h-[24px] w-[150px] rounded-sm border border-[#4a5260] bg-[#1f2329] px-1 text-[12px] text-gray-200 outline-none focus:border-[#3d8bfd]';
@@ -891,7 +891,7 @@ export default function Toolbar() {
 
       {/* ───────────── 3D · COMPARE ───────────── */}
       <Cluster label="3D · Compare">
-        <TBtn icon={Box} label="MPR" title="Multiplanar reconstruction — three orthogonal planes in their own viewport (M)" active={!!mpr} onClick={() => (mpr ? st().exitMpr() : st().enterMpr())} disabled={noImage && !mpr} />
+        <TBtn icon={Box} label="MPR" title="Multiplanar reconstruction — three orthogonal planes plus a traced curved reformat (M)" active={!!mpr} onClick={() => (mpr ? st().exitMpr() : st().enterMpr())} disabled={noImage && !mpr} />
         <TBtn
           icon={Cuboid}
           label="VRT"

@@ -17,8 +17,12 @@ try {
   ({ chromium } = await import(alt));
 }
 
-const URL = 'file:///home/user/sandbox/dist/index.html?debug';
-const ck = (n, o, x = '') => console.log((o ? 'PASS ' : 'FAIL ') + n + (x ? '  ' + x : ''));
+const APP_URL = process.env.APP_URL ?? new URL('../dist/index.html?debug', import.meta.url).href;
+const failures = [];
+const ck = (n, o, x = '') => {
+  if (!o) failures.push(n);
+  console.log((o ? 'PASS ' : 'FAIL ') + n + (x ? '  ' + x : ''));
+};
 const P = '[data-vrt-panel]';
 const browser = await chromium.launch({ args: ['--no-sandbox'] });
 const errs = [];
@@ -41,7 +45,7 @@ const ctx = await browser.newContext({ viewport: { width: 1600, height: 900 } })
 const page = await ctx.newPage();
 track(page, 'desktop');
 await page.addInitScript(clearStorage);
-await page.goto(URL);
+await page.goto(APP_URL);
 await page.waitForFunction(() => window.__store.getState().studies.length > 0 && !window.__store.getState().ui.busy, null, { timeout: 60000 });
 await page.waitForTimeout(2000);
 
@@ -419,7 +423,7 @@ await page.locator(`${P} [aria-label="Bone threshold"]`).fill('280');
 await settle(700);
 const page2 = await ctx.newPage();
 track(page2, 'page2');
-await page2.goto(URL);
+await page2.goto(APP_URL);
 await page2.waitForFunction(() => window.__store.getState().studies.length > 0 && !window.__store.getState().ui.busy, null, { timeout: 60000 });
 await page2.waitForTimeout(1500);
 await page2.keyboard.down('Shift');
@@ -479,7 +483,7 @@ await settle(500);
 await page.keyboard.press('m');
 await page.waitForFunction(() => window.__store.getState().mpr?.status === 'ready', null, { timeout: 30000 });
 await settle(700);
-ck('MPR still opens normally (the shared volume is never modified)', (await page.evaluate(() => [...document.querySelectorAll('main canvas')].filter((c) => !c.className.includes('pointer-events-none')).length)) === 3);
+ck('MPR opens with its three planes and curved pane (the shared volume is never modified)', (await page.locator('[data-mpr-plane], [data-curved-mpr]').count()) === 4 && (await page.locator('[data-curved-mpr]').count()) === 1);
 const untouched = await page.evaluate(() => {
   const v = window.__store.getState().mpr.volume, d = v.data;
   let ribs = 0;
@@ -496,7 +500,7 @@ const pctx = await browser.newContext({ viewport: { width: 390, height: 844 }, h
 const ph = await pctx.newPage();
 track(ph, 'phone');
 await ph.addInitScript(clearStorage);
-await ph.goto(URL);
+await ph.goto(APP_URL);
 await ph.waitForFunction(() => window.__store.getState().studies.length > 0 && !window.__store.getState().ui.busy, null, { timeout: 90000 });
 await ph.waitForTimeout(2500);
 await ph.locator('[data-cluster="3D · Compare"] button[aria-label="Expand 3D · Compare"]').tap();
@@ -529,3 +533,7 @@ ck('no horizontal overflow on the phone', overflow <= 390, `${overflow} px`);
 
 console.log(errs.length ? '\nERRORS:\n' + errs.slice(0, 10).join('\n') : '\nno console errors');
 await browser.close();
+if (failures.length) {
+  console.error(`\n${failures.length} browser check(s) failed:\n${failures.map((name) => `- ${name}`).join('\n')}`);
+  process.exitCode = 1;
+}

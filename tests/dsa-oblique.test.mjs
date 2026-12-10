@@ -17,8 +17,12 @@ try {
   ({ chromium } = await import(alt));
 }
 
-const URL = 'file:///home/user/sandbox/dist/index.html?debug';
-const ck = (n, o, x = '') => console.log((o ? 'PASS ' : 'FAIL ') + n + (x ? '  ' + x : ''));
+const APP_URL = process.env.APP_URL ?? new URL('../dist/index.html?debug', import.meta.url).href;
+const failures = [];
+const ck = (n, o, x = '') => {
+  if (!o) failures.push(n);
+  console.log((o ? 'PASS ' : 'FAIL ') + n + (x ? '  ' + x : ''));
+};
 const D2R = Math.PI / 180;
 
 const browser = await chromium.launch({ args: ['--no-sandbox'] });
@@ -41,7 +45,7 @@ await page.addInitScript(() => {
     /* file:// */
   }
 });
-await page.goto(URL);
+await page.goto(APP_URL);
 await page.waitForFunction(() => window.__store.getState().studies.length > 0 && !window.__store.getState().ui.busy, null, { timeout: 60000 });
 await page.waitForTimeout(2200);
 
@@ -202,11 +206,22 @@ await page.keyboard.press('m');
 await page.waitForFunction(() => window.__store.getState().mpr?.status === 'ready', null, { timeout: 30000 });
 await settle(900);
 const planes = () => page.evaluate(() => [...document.querySelectorAll('main canvas')].filter((c) => !c.className.includes('pointer-events-none')).length);
+const mprPanes = () => page.locator('[data-mpr-plane], [data-curved-mpr]').count();
 const M = () => page.evaluate(() => {
   const m = window.__store.getState().mpr;
   return { obl: m.obliqueMode, cross: m.crosshair, cursor: m.cursor, frames: m.frames, left: window.__store.getState().tools.left };
 });
-ck('MPR still opens with three planes', (await planes()) === 3);
+ck('MPR opens with three orthogonal panes and a curved-MPR pane', (await planes()) === 4 && (await page.locator('[data-curved-mpr]').count()) === 1);
+await page.locator('button[aria-label="Trace curved MPR path"]').click();
+const axialRect = await page.locator('[data-mpr-plane="axial"] canvas').boundingBox();
+await page.mouse.click(axialRect.x + axialRect.width * 0.25, axialRect.y + axialRect.height * 0.5);
+await page.mouse.click(axialRect.x + axialRect.width * 0.75, axialRect.y + axialRect.height * 0.5);
+await page.waitForFunction(() => window.__store.getState().mpr.curvedPath.length >= 2, null, { timeout: 5000 });
+await page.waitForFunction(() => document.querySelector('[data-curved-mpr-canvas]').width > 0, null, { timeout: 5000 });
+ck('axial trace points build a curved-MPR canvas', (await page.evaluate(() => window.__store.getState().mpr.curvedPath.length)) >= 2);
+await page.locator('button[aria-label="Clear curved MPR path"]').click();
+await page.waitForFunction(() => window.__store.getState().mpr.curvedPath.length === 0);
+ck('clearing the curve removes its control points', (await page.evaluate(() => window.__store.getState().mpr.curvedPath.length)) === 0);
 ck('"Toggle oblique" is in the MPR bar and off by default', (await page.locator('button[aria-label="Toggle oblique"]').count()) === 1 && (await M()).obl === false && (await page.locator('button[aria-label="Toggle oblique"]').getAttribute('aria-pressed')) === 'false');
 ck('"Reset oblique" is disabled while the planes are orthogonal', await page.locator('button[aria-label="Reset oblique"]').isDisabled());
 
@@ -492,7 +507,7 @@ await ph.addInitScript(() => {
     /* file:// */
   }
 });
-await ph.goto(URL);
+await ph.goto(APP_URL);
 await ph.waitForFunction(() => window.__store.getState().studies.length > 0 && !window.__store.getState().ui.busy, null, { timeout: 90000 });
 await ph.waitForTimeout(2500);
 await ph.locator(`${CL} button[aria-label="Expand 3D · Compare"]`).tap();
@@ -519,3 +534,7 @@ ck('the Oblique controls are finger sized and nothing overflows', bar.oblique >=
 
 console.log(errs.length ? '\nERRORS:\n' + errs.slice(0, 10).join('\n') : '\nno console errors');
 await browser.close();
+if (failures.length) {
+  console.error(`\n${failures.length} browser check(s) failed:\n${failures.map((name) => `- ${name}`).join('\n')}`);
+  process.exitCode = 1;
+}
