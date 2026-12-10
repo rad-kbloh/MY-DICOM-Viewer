@@ -664,6 +664,61 @@ export class VrtRenderer {
     return [x / (z * tanHalf * aspect), y / (z * tanHalf)];
   }
 
+  /** Pick the first voxel along a camera ray that satisfies a caller's selection rule. */
+  pickVoxelAt(ndcX: number, ndcY: number, accepts: (index: number, value: number) => boolean): { i: number; j: number; k: number } | null {
+    const { cam, fwd, right, up, tanHalf, aspect } = this.basis();
+    const [wx, wy, wz] = this.world;
+    let origin: V3 = cam;
+    let direction: V3;
+    if (this.ortho) {
+      const h = this.camera.dist * tanHalf;
+      origin = [cam[0] + right[0] * ndcX * aspect * h + up[0] * ndcY * h, cam[1] + right[1] * ndcX * aspect * h + up[1] * ndcY * h, cam[2] + right[2] * ndcX * aspect * h + up[2] * h];
+      direction = fwd;
+    } else {
+      direction = norm3([
+        fwd[0] + right[0] * ndcX * aspect * tanHalf + up[0] * ndcY * tanHalf,
+        fwd[1] + right[1] * ndcX * aspect * tanHalf + up[1] * ndcY * tanHalf,
+        fwd[2] + right[2] * ndcX * aspect * tanHalf + up[2] * ndcY * tanHalf,
+      ]);
+    }
+
+    let near = -Infinity;
+    let far = Infinity;
+    const bounds = [wx, wy, wz];
+    for (let axis = 0; axis < 3; axis++) {
+      if (Math.abs(direction[axis]) < 1e-9) {
+        if (origin[axis] < 0 || origin[axis] > bounds[axis]) return null;
+        continue;
+      }
+      const a = (0 - origin[axis]) / direction[axis];
+      const b = (bounds[axis] - origin[axis]) / direction[axis];
+      near = Math.max(near, Math.min(a, b));
+      far = Math.min(far, Math.max(a, b));
+    }
+    near = Math.max(near, 0);
+    if (!(far >= near)) return null;
+
+    const [nx, ny, nz] = this.dims;
+    const dx = wx / nx;
+    const dy = wy / ny;
+    const dz = wz / nz;
+    const step = Math.max(1e-5, Math.min(dx, dy, dz) * 0.45);
+    let last = -1;
+    for (let t = near; t <= far + step * 0.25; t += step) {
+      const x = origin[0] + direction[0] * t;
+      const y = origin[1] + direction[1] * t;
+      const z = origin[2] + direction[2] * t;
+      const i = Math.max(0, Math.min(nx - 1, Math.floor(x / dx)));
+      const j = Math.max(0, Math.min(ny - 1, Math.floor(y / dy)));
+      const k = Math.max(0, Math.min(nz - 1, Math.floor(z / dz)));
+      const index = (k * ny + j) * nx + i;
+      if (index === last) continue;
+      last = index;
+      if (accepts(index, this.src[index])) return { i, j, k };
+    }
+    return null;
+  }
+
   // ------------------------------------------------------------------ drawing
 
   render() {
@@ -953,6 +1008,54 @@ export class VrtRenderer {
     const [nx, ny, nz] = this.dims;
     if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) return 0;
     return this.cutId[(k * ny + j) * nx + i];
+  }
+
+  /**
+   * Replace the voxels covered by an existing named mask cut without changing its position in
+   * the cut stack. This keeps Undo ordered correctly when a brushed/re-segmented bone mask is
+   * updated after later scissor cuts have been made.
+   */
+  replaceMask(mask: Uint8Array, label: string, fillHU: number): number {
+    const id = this.hasCut(label);
+    if (!id) return this.applyMask(mask, label, fillHU);
+    const [nx, ny, nz] = this.dims;
+    const n = nx * ny;
+    if (mask.length !== n * nz) throw new Error('mask size does not match the volume');
+    if (!mask.some((value) => value !== 0)) {
+      this.removeCut(id);
+      return 0;
+    }
+    const cut = this.cutId;
+    const src = this.src;
+    const vis = this.visThresh;
+    const fill = Math.min(Math.max(fillHU, this.u8Lo), this.u8Lo + this.u8Span);
+    const fillChanged = this.cutFill[id] !== fill;
+    let removed = 0;
+    let k0 = nz;
+    let k1 = -1;
+    for (let k = 0; k < nz; k++) {
+      const o = k * n;
+      let touched = false;
+      for (let i = 0; i < n; i++) {
+        if (cut[o + i] === id) {
+          if (mask[o + i] === 0) {
+            cut[o + i] = 0;
+            touched = true;
+          } else if (fillChanged) touched = true;
+        } else if (cut[o + i] === 0 && mask[o + i] !== 0) {
+          cut[o + i] = id;
+          touched = true;
+          if (src[o + i] > vis) removed++;
+        }
+      }
+      if (touched) {
+        if (k < k0) k0 = k;
+        k1 = k;
+      }
+    }
+    this.cutFill[id] = fill;
+    if (k1 >= k0) this.uploadSlices(k0, k1);
+    return removed;
   }
 
   /**

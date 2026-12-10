@@ -806,55 +806,63 @@ export function boneSlice(
 }
 
 /**
- * Paint a sphere of `radiusMm` into a full-resolution mask, on the analysis grid.
+ * Paint a physical-mm sphere into the full-resolution mask. The automatic segmentation may
+ * use a decimated analysis grid for speed, but interactive edits always hit real voxels.
+ * `add` is limited to values at or above the low-HU threshold; `subtract` only clears
+ * voxels that were already segmented.
  *
- * Only the grid's sampled voxels are classified, so the brush and the automatic pass agree
- * voxel for voxel. `add` is limited to the band (a brush must not delete soft tissue or
- * air); `subtract` only clears voxels that were already segmented.
- *
- * Returns the number of grid voxels that changed.
+ * Returns the number of full-resolution voxels that changed.
  */
 export function brushMask(
   vol: BoneVolume,
   mask: Uint8Array,
-  grid: { nx: number; ny: number; nz: number; stx: number; sty: number; stz: number },
+  _grid: { nx: number; ny: number; nz: number; stx: number; sty: number; stz: number },
   seed: { i: number; j: number; k: number },
   radiusMm: number,
   mode: BrushMode
 ): { changed: number; dirty: { k0: number; k1: number } } {
-  const { nx, ny, nz, stx, sty, stz } = grid;
   const { cols, rows, depth, data } = vol;
-  const rVox = Math.max(1, Math.round(radiusMm));
-  const changed = new Set<number>();
-  let k0 = nz;
-  let k1 = -1;
+  if (mask.length !== cols * rows * depth || !Number.isFinite(radiusMm) || radiusMm <= 0) {
+    return { changed: 0, dirty: { k0: 0, k1: 0 } };
+  }
+
+  // The interactive tools hand us continuous full-resolution volume coordinates. The
+  // previous implementation treated them as analysis-grid indices and then painted only
+  // one sampled voxel per grid cell; on a decimated volume the brush could miss entirely,
+  // and on a normal volume it was effectively a one-voxel dot. The returned mask is always
+  // full resolution, so paint that mask directly in physical millimetres.
+  const rx = Math.ceil(radiusMm / Math.max(vol.sx, 1e-6));
+  const ry = Math.ceil(radiusMm / Math.max(vol.sy, 1e-6));
+  const rz = Math.ceil(radiusMm / Math.max(vol.sz, 1e-6));
+  const ci = Math.min(cols - 1, Math.max(0, seed.i));
+  const cj = Math.min(rows - 1, Math.max(0, seed.j));
+  const ck = Math.min(depth - 1, Math.max(0, seed.k));
+  const i0 = Math.max(0, Math.floor(ci - rx));
+  const i1 = Math.min(cols - 1, Math.ceil(ci + rx));
+  const j0 = Math.max(0, Math.floor(cj - ry));
+  const j1 = Math.min(rows - 1, Math.ceil(cj + ry));
+  const k0 = Math.max(0, Math.floor(ck - rz));
+  const k1 = Math.min(depth - 1, Math.ceil(ck + rz));
   const r2 = radiusMm * radiusMm;
-  for (let dk = -rVox; dk <= rVox; dk++) {
-    const kk = seed.k + dk;
-    if (kk < 0 || kk >= nz) continue;
-    for (let dj = -rVox; dj <= rVox; dj++) {
-      const jj = seed.j + dj;
-      if (jj < 0 || jj >= ny) continue;
-      for (let di = -rVox; di <= rVox; di++) {
-        const ii = seed.i + di;
-        if (ii < 0 || ii >= nx) continue;
-        const dist2 = (di * vol.sx * stx) ** 2 + (dj * vol.sy * sty) ** 2 + (dk * vol.sz * stz) ** 2;
-        if (dist2 > r2) continue;
-        // the full-resolution voxel this grid sample stands for
-        const fi = Math.min(cols - 1, ii * stx);
-        const fj = Math.min(rows - 1, jj * sty);
-        const fk = Math.min(depth - 1, kk * stz);
-        const fo = (fk * rows + fj) * cols + fi;
-        const want = mode === 'add' ? data[fo] >= BONE_LOW_HU : mask[fo] !== 0;
+  let changed = 0;
+
+  for (let k = k0; k <= k1; k++) {
+    const dz = (k - ck) * vol.sz;
+    for (let j = j0; j <= j1; j++) {
+      const dy = (j - cj) * vol.sy;
+      for (let i = i0; i <= i1; i++) {
+        const dx = (i - ci) * vol.sx;
+        if (dx * dx + dy * dy + dz * dz > r2) continue;
+        const idx = (k * rows + j) * cols + i;
+        const want = mode === 'add' ? data[idx] >= BONE_LOW_HU : mask[idx] !== 0;
         if (!want) continue;
-        if (mask[fo] !== (mode === 'add' ? 1 : 0)) {
-          mask[fo] = mode === 'add' ? 1 : 0;
-          changed.add(kk);
-          if (kk < k0) k0 = kk;
-          if (kk > k1) k1 = kk;
+        const next = mode === 'add' ? 1 : 0;
+        if (mask[idx] !== next) {
+          mask[idx] = next;
+          changed++;
         }
       }
     }
   }
-  return { changed: changed.size, dirty: { k0: k1 >= 0 ? k0 : 0, k1: k1 >= 0 ? k1 : 0 } };
+  return { changed, dirty: { k0, k1 } };
 }

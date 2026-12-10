@@ -1,12 +1,12 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Bone, Check as CheckIcon, ChevronDown, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { Bone, Check as CheckIcon, ChevronDown, Minus, Paintbrush, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import type { Volume } from '../viewer/volume';
 import { Dropdown, MenuHeader } from './ui';
 import { VRT_PRESETS, nearestVisibleColor, presetSwatch, sampleCurve } from '../viewer/vrt';
 import type { VrtPoint } from '../viewer/vrt';
 import type { VrtSettings } from '../viewer/vrtSettings';
-import type { BoneInfo } from '../viewer/boneRemoval';
+import type { BrushMode, SmartBoneInfo, SmartBoneParams } from '../viewer/boneSegment';
 
 type Win = { wl: number; ww: number };
 
@@ -281,8 +281,25 @@ export interface VrtPanelProps {
   onMipWin: (w: Win) => void;
   hist: Float32Array | null;
   onResetAll: () => void;
-  bone: { supported: boolean; on: boolean; busy: number | null; info: BoneInfo | null; autoT: number; threshold: number; maxT: number };
+  bone: {
+    supported: boolean;
+    on: boolean;
+    running: boolean;
+    progress: number;
+    hasMask: boolean;
+    info: SmartBoneInfo | null;
+    autoT: number;
+    maxT: number;
+    params: SmartBoneParams;
+    brushMode: BrushMode;
+    brushSize: number;
+    brushActive: boolean;
+  };
   onBoneToggle: () => void;
+  onRunBone: () => void;
+  onBrushToggle: () => void;
+  onBrushMode: (mode: BrushMode) => void;
+  onBrushSize: (size: number) => void;
   onClose: () => void;
 }
 
@@ -373,28 +390,36 @@ export default function VrtPanel(p: VrtPanelProps) {
 
         <Section title="Bone removal">
           <button
-            aria-label={p.bone.on ? 'Restore bone' : 'Remove bone'}
+            aria-label={p.bone.hasMask ? (p.bone.on ? 'Restore bone' : 'Remove bone') : 'Remove bone'}
             aria-pressed={p.bone.on}
-            disabled={!p.bone.supported || p.bone.busy !== null}
+            data-bone-panel-toggle
+            disabled={!p.bone.supported || !p.bone.hasMask || p.bone.running}
             onClick={p.onBoneToggle}
             className={`flex w-full items-center justify-center gap-1.5 rounded-sm border px-2 py-1.5 text-[12px] disabled:opacity-40 ${
               p.bone.on ? 'border-[#3d8bfd] bg-[#3d8bfd]/25 text-white' : 'border-[#4a5260] bg-[#363c46] text-gray-100 hover:bg-[#4a5260]'
             }`}
           >
-            <Bone size={14} />
-            {p.bone.busy !== null ? `Analysing… ${Math.round(p.bone.busy * 100)} %` : p.bone.on ? 'Restore bone' : 'Remove bone'}
+            <Bone size={14} /> {p.bone.on ? 'Restore bone' : 'Remove bone'}
+          </button>
+          <button
+            aria-label={p.bone.hasMask ? 'Re-segment bone' : 'Segment bone'}
+            disabled={!p.bone.supported || p.bone.running}
+            onClick={p.onRunBone}
+            className="flex w-full items-center justify-center gap-1.5 rounded-sm border border-[#4a5260] bg-[#363c46] px-2 py-1.5 text-[12px] text-gray-100 hover:bg-[#4a5260] disabled:opacity-40"
+          >
+            <Bone size={13} /> {p.bone.running ? `Segmenting… ${Math.round(p.bone.progress * 100)} %` : p.bone.hasMask ? 'Re-segment bone' : 'Segment bone'}
           </button>
           <div data-bone-status className="min-h-[30px] text-[11px] leading-snug text-gray-400">
             {!p.bone.supported ? (
               <span className="text-amber-400/90">Bone removal needs a CT series in Hounsfield units.</span>
-            ) : p.bone.on && p.bone.info ? (
+            ) : p.bone.info ? (
               <>
-                Removed <b className="text-gray-200">{p.bone.info.boneVoxels.toLocaleString('en-US')}</b> voxels ({p.bone.info.percent.toFixed(1)} %) — {p.bone.info.boneParts} bone part{p.bone.info.boneParts === 1 ? '' : 's'}
-                {p.bone.info.marrowParts > 0 ? `, ${p.bone.info.marrowParts} marrow` : ''}; {p.bone.info.vesselParts} vessel / organ part{p.bone.info.vesselParts === 1 ? '' : 's'} protected
-                {p.bone.info.smallKept > 0 ? `, ${p.bone.info.smallKept} small object${p.bone.info.smallKept === 1 ? '' : 's'} kept` : ''} · {(p.bone.info.ms / 1000).toFixed(1)} s
+                {p.bone.on ? 'Removed' : 'Segmented'} <b className="text-gray-200">{p.bone.info.boneVoxels.toLocaleString('en-US')}</b> voxels ({p.bone.info.percent.toFixed(1)} %) · {p.bone.info.boneParts} bone part{p.bone.info.boneParts === 1 ? '' : 's'} · {p.bone.info.grownVoxels.toLocaleString('en-US')} edge-grown · rim {Math.round(p.bone.info.rimHU)} HU · {p.bone.info.smallKept} small objects kept · vessel / organ parts protected by the edge constraints · {(p.bone.info.ms / 1000).toFixed(1)} s
               </>
+            ) : p.bone.running ? (
+              'Building the bone mask…'
             ) : (
-              'Removes the skeleton and keeps contrast-filled vessels. Changing a setting below re-applies it.'
+              'Creates a bone mask, then removes it from the VRT. The mask can be brushed in 3D or fine-tuned in MPR.'
             )}
           </div>
           <Check
@@ -409,17 +434,58 @@ export default function VrtPanel(p: VrtPanelProps) {
             min={150}
             max={p.bone.maxT}
             step={5}
-            value={Math.min(p.bone.maxT, Math.max(150, p.bone.threshold))}
-            disabled={!p.bone.supported}
+            value={Math.min(p.bone.maxT, Math.max(150, p.bone.params.threshold))}
+            disabled={!p.bone.supported || cfg.boneAuto}
             onChange={(v) => patch({ boneAuto: false, boneThreshold: v })}
             format={(v) => `${Math.round(v)} HU`}
           />
+          <Slider label="Edge" aria="Bone edge sensitivity" min={0} max={1} step={0.05} value={cfg.boneEdge} disabled={!p.bone.supported} onChange={(v) => patch({ boneEdge: v })} format={(v) => v.toFixed(2)} />
           <Slider label="Margin" aria="Bone margin" min={0} max={8} step={0.5} value={cfg.boneMargin} disabled={!p.bone.supported} onChange={(v) => patch({ boneMargin: v })} format={(v) => `${v.toFixed(1)} mm`} />
+          <Slider label="Vessel" aria="Vessel rejection" min={0} max={6} step={0.5} value={cfg.boneVessel} disabled={!p.bone.supported} onChange={(v) => patch({ boneVessel: v })} format={(v) => `${v.toFixed(1)} mm`} />
           <Slider label="Keep small" aria="Keep small objects" min={0} max={2000} step={10} value={cfg.boneMinSize} disabled={!p.bone.supported} onChange={(v) => patch({ boneMinSize: v })} format={(v) => `${Math.round(v)} mm³`} />
+          <details className="rounded-sm border border-[#353b45] bg-[#1f2329] px-2 py-1.5 text-[10.5px] text-gray-400">
+            <summary className="cursor-pointer select-none text-gray-300">Advanced segmentation</summary>
+            <div className="mt-2 space-y-2">
+              <Slider label="Bridge" aria="Bone bridge" min={0} max={8} step={0.5} value={cfg.boneBridge} disabled={!p.bone.supported} onChange={(v) => patch({ boneBridge: v })} format={(v) => `${v.toFixed(1)} mm`} />
+              <Slider label="Close" aria="Bone close" min={0} max={8} step={0.5} value={cfg.boneClose} disabled={!p.bone.supported} onChange={(v) => patch({ boneClose: v })} format={(v) => `${v.toFixed(1)} mm`} />
+              <Slider label="Seal" aria="Bone seal" min={0} max={12} step={0.5} value={cfg.boneSeal} disabled={!p.bone.supported} onChange={(v) => patch({ boneSeal: v })} format={(v) => `${v.toFixed(1)} mm`} />
+            </div>
+          </details>
           <p className="text-[10.5px] leading-snug text-gray-500">
-            Bone is what is brighter than the threshold, plus the marrow inside it. Thick bright structures that are not enclosed by bone — contrast-filled vessels, organs, the table — are protected. <b className="text-gray-400">Raise</b> the threshold if bright vessels
-            disappear, <b className="text-gray-400">lower</b> it if bone is left behind. <b className="text-gray-400">Margin</b> also removes the blurred edge of the bone (only voxels brighter than 100 HU are ever removed, so it stops at soft tissue); <b className="text-gray-400">Keep small</b> spares calcifications and stents.
+            Threshold seeds dense cortex; edge sensitivity and margin control growth into its partial-volume shell. Vessel rejection suppresses thin contrast-filled structures. Only voxels at or above 100 HU can be added by the brush.
           </p>
+        </Section>
+
+        <Section title="Fine-tuning brush">
+          <div className="flex overflow-hidden rounded-sm border border-[#4a5260]">
+            <button
+              className={`flex flex-1 items-center justify-center gap-1 px-2 py-1 text-[11.5px] ${p.bone.brushMode === 'add' ? 'bg-[#3d8bfd] text-white' : 'bg-[#363c46] text-gray-200 hover:bg-[#4a5260]'}`}
+              onClick={() => p.onBrushMode('add')}
+              disabled={!p.bone.hasMask}
+              aria-label="Bone brush add"
+            >
+              <Plus size={12} /> Add
+            </button>
+            <button
+              className={`flex flex-1 items-center justify-center gap-1 px-2 py-1 text-[11.5px] ${p.bone.brushMode === 'subtract' ? 'bg-[#e05a5a] text-white' : 'bg-[#363c46] text-gray-200 hover:bg-[#4a5260]'}`}
+              onClick={() => p.onBrushMode('subtract')}
+              disabled={!p.bone.hasMask}
+              aria-label="Bone brush subtract"
+            >
+              <Minus size={12} /> Subtract
+            </button>
+          </div>
+          <Slider label="Brush size" aria="Bone brush size" min={1} max={10} step={0.5} value={p.bone.brushSize} disabled={!p.bone.hasMask} onChange={p.onBrushSize} format={(v) => `${v.toFixed(1)} mm`} />
+          <button
+            className={`${miniBtn} w-full ${p.bone.brushActive ? '!border-[#3d8bfd] !bg-[#3d8bfd]/25 text-white' : ''}`}
+            aria-label="Toggle bone brush"
+            aria-pressed={p.bone.brushActive}
+            disabled={!p.bone.hasMask}
+            onClick={p.onBrushToggle}
+          >
+            <Paintbrush size={12} /> {p.bone.brushActive ? 'Brush active · drag on the 3D view' : 'Activate brush'}
+          </button>
+          <p className="text-[10.5px] leading-snug text-gray-500">Paints a spherical region on the volume surface. Add follows voxels ≥ 100 HU; subtract restores voxels in the current mask. Edits update the removal cut immediately.</p>
         </Section>
 
         <Section title="Shading">

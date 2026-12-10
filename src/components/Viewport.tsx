@@ -59,6 +59,8 @@ interface Drag {
   polyline: boolean;
   /** rotating the other MPR planes by dragging a crosshair line */
   obl?: { about: Plane; frames0: Frames; a0: number };
+  /** volume-space control points collected for one bone-brush stroke */
+  bonePoints?: Array<{ i: number; j: number; k: number }>;
   ann?: { key: string; id: number; mode: 'create' | 'edit'; type: AnnType; handle: number; pts0: Pt[]; p0: Pt };
 }
 
@@ -465,7 +467,7 @@ export default function Viewport({ id }: { id: string }) {
     // Build a same-resolution canvas from the 2D slice of the bone mask so it is drawn
     // with exactly the same view transform as the image, under the lines and annotations.
     let boneOverlay: HTMLCanvasElement | null = null;
-    if (volume && plane && frame && bone?.mask && bone.grid) {
+    if (volume && plane && frame && bone?.seriesUid === volume.seriesUid && bone.mask && bone.grid) {
       const slice = boneSlice(
         { data: volume.data, cols: volume.cols, rows: volume.rows, depth: volume.depth, sx: volume.sx, sy: volume.sy, sz: volume.sz, min: volume.min, max: volume.max, zSign: volume.zSign },
         bone.mask,
@@ -565,6 +567,9 @@ export default function Viewport({ id }: { id: string }) {
           : null,
       boneOverlay,
       boneColor: '#ffb030',
+      curvePath: volume && plane === 'axial' && mpr?.curvedPath.length
+        ? { points: mpr.curvedPath.map((p) => [p.i, p.j] as [number, number]), color: '#59d7ff' }
+        : null,
     });
     petBoxRef.current = drawn.petBox;
   });
@@ -754,13 +759,14 @@ export default function Viewport({ id }: { id: string }) {
     return { i: c.i, j: c.j, k: c.k };
   };
 
-  const brushAtScreen = (x: number, y: number) => {
-    const st = useStore.getState();
-    const v = st.bone;
-    if (!v?.mask || !v.grid) return;
+  const appendBrushPoint = (d: Drag, x: number, y: number) => {
     const voxel = screenToVoxel(x, y);
-    if (!voxel) return;
-    st.brushAt(voxel, v.brushSize, v.brush);
+    const vol = latest.current.volume;
+    if (!voxel || !vol) return;
+    const points = (d.bonePoints ??= []);
+    const last = points[points.length - 1];
+    if (last && Math.hypot((voxel.i - last.i) * vol.sx, (voxel.j - last.j) * vol.sy, (voxel.k - last.k) * vol.sz) < 0.25) return;
+    points.push(voxel);
   };
 
   const onPointerDown = (e: RPointerEvent<HTMLDivElement>) => {
@@ -787,13 +793,19 @@ export default function Viewport({ id }: { id: string }) {
     }
     const tool: ToolId = e.button === 0 ? st.tools.left : e.button === 1 ? st.tools.middle : st.tools.right;
     if (!L.frame || !L.geom) return;
+    if (e.button === 0 && plane === 'axial' && st.mpr?.curvedDrawing) {
+      e.preventDefault();
+      const point = screenToVoxel(x, y);
+      if (point) st.addCurvedMprPoint(point);
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     e.preventDefault();
     const v = st.viewports[id];
     const d: Drag = { tool, x0: x, y0: y, lx: x, ly: y, acc: 0, wl0: L.wl, ang0: 0, rot0: v.rotation, polyline: false };
     dragRef.current = d;
     if (tool === 'bone-brush') {
-      brushAtScreen(x, y);
+      appendBrushPoint(d, x, y);
       return;
     }
     if (isMeasureTool(tool)) annDown(d, x, y, tool);
@@ -881,7 +893,7 @@ export default function Viewport({ id }: { id: string }) {
         else crosshairAt(x, y);
         break;
       case 'bone-brush':
-        brushAtScreen(x, y);
+        appendBrushPoint(d, x, y);
         break;
       default: {
         if (d.polyline) {
@@ -926,6 +938,12 @@ export default function Viewport({ id }: { id: string }) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
       /* ignore */
+    }
+    if (d.tool === 'bone-brush') {
+      const st = useStore.getState();
+      const boneState = st.bone;
+      if (boneState?.mask && d.bonePoints?.length) st.brushStroke(d.bonePoints, boneState.brushSize, boneState.brush);
+      return;
     }
     const a = d.ann;
     if (a && a.mode === 'create') {

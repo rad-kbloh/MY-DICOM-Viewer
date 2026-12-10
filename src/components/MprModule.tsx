@@ -1,19 +1,12 @@
-import { Crosshair, Maximize2, Minimize2, Rotate3d, Bone, Paintbrush, Minus, Plus } from 'lucide-react';
-import { useStore, MPR_IDS, PLANE_COLORS } from '../state/store';
+import { Crosshair, Maximize2, Minimize2, Rotate3d, Trash2, Undo2 } from 'lucide-react';
+import { useStore, MPR_IDS, MPR_PLANES, PLANE_COLORS, CURVED_MPR_ID } from '../state/store';
 import Viewport from './Viewport';
+import CurvedMprPane from './CurvedMprPane';
 import { isRotated } from '../viewer/oblique';
-import { SMART_BONE_DEFAULTS } from '../viewer/boneSegment';
 import { Btn } from './ui';
 import { findSeries } from '../dicom/library';
 
-/**
- * The MPR module — three orthogonal reconstruction planes in their own viewport.
- *
- * Self-contained: it owns the MPR cursor, slab, oblique and crosshair state, and the
- * smart-bone segmentation (segment / re-segment, threshold / edge / margin / vessel
- * sliders, add / subtract brush). The bone mask it produces is shared with the VRT
- * module through the store, so the VRT viewport can apply it as a removal cut.
- */
+/** Three orthogonal MPR planes and a traced curved reformat of the shared volume. */
 export default function MprModule() {
   const mpr = useStore((s) => s.mpr)!;
   const setSlab = useStore((s) => s.setSlab);
@@ -23,26 +16,17 @@ export default function MprModule() {
   const setCross = useStore((s) => s.setMprCrosshair);
   const setOblique = useStore((s) => s.setMprOblique);
   const resetOblique = useStore((s) => s.resetMprOblique);
+  const setCurvedDrawing = useStore((s) => s.setCurvedDrawing);
+  const undoCurvePoint = useStore((s) => s.removeCurvedMprPoint);
+  const clearCurve = useStore((s) => s.clearCurvedMprPath);
   const maximized = useStore((s) => s.maximized);
   const toggleMax = useStore((s) => s.toggleMaximize);
-
-  const bone = useStore((s) => s.bone);
-  const runBone = useStore((s) => s.runBone);
-  const setBoneParams = useStore((s) => s.setBoneParams);
-  const setBoneBrush = useStore((s) => s.setBoneBrush);
-  const setBoneBrushSize = useStore((s) => s.setBoneBrushSize);
-  const brush = useStore((s) => s.tools.left === 'bone-brush');
-  const setTool = useStore((s) => s.setTool);
 
   const se = findSeries(studies, mpr.seriesUid);
   const vol = mpr.volume;
   const tilted = !!vol && isRotated(mpr.frames, vol.zSign);
-  const maxPlane = maximized && (MPR_IDS as readonly string[]).includes(maximized) ? maximized : null;
+  const maxId = maximized && ([...MPR_IDS, CURVED_MPR_ID] as readonly string[]).includes(maximized) ? maximized : null;
   const maxSlab = vol ? Math.max(1, Math.min(60, Math.floor(vol.depth / 2))) : 1;
-  const isCT = !!vol && vol.unit === 'HU';
-  const p = bone?.params ?? SMART_BONE_DEFAULTS;
-  const info = bone?.info;
-  const hasMask = !!bone?.mask;
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
@@ -69,8 +53,8 @@ export default function MprModule() {
               ['mip', 'MIP'],
               ['minip', 'MinIP'],
             ] as const
-          ).map(([m, label]) => (
-            <button key={m} onClick={() => setSlab({ mode: m })} className={`px-2.5 py-0.5 text-[11.5px] ${mpr.slab.mode === m ? 'bg-[#3d8bfd] text-white' : 'bg-[#363c46] hover:bg-[#4a5260]'}`}>
+          ).map(([mode, label]) => (
+            <button key={mode} onClick={() => setSlab({ mode })} className={`px-2.5 py-0.5 text-[11.5px] ${mpr.slab.mode === mode ? 'bg-[#3d8bfd] text-white' : 'bg-[#363c46] hover:bg-[#4a5260]'}`}>
               {label}
             </button>
           ))}
@@ -108,16 +92,35 @@ export default function MprModule() {
         >
           Center crosshair
         </Btn>
-        {maxPlane && (
-          <Btn onClick={() => toggleMax(maxPlane)} ariaLabel="Restore layout" title="Back to the three-pane layout (double-click a plane)">
+        <div className="mx-1 h-5 w-px bg-[#3b424d]" />
+        <Btn
+          onClick={() => setCurvedDrawing(!mpr.curvedDrawing)}
+          pressed={mpr.curvedDrawing}
+          disabled={!vol}
+          ariaLabel="Trace curved MPR path"
+          title="Click points in the axial pane to trace a curved MPR path"
+          className={mpr.curvedDrawing ? '!border-[#3d8bfd] !bg-[#3d8bfd]/25' : ''}
+        >
+          Trace curve {mpr.curvedDrawing ? 'on' : 'off'}
+        </Btn>
+        <span className="tabular-nums text-[11px] text-gray-400">{mpr.curvedPath.length} point{mpr.curvedPath.length === 1 ? '' : 's'}</span>
+        <Btn onClick={undoCurvePoint} disabled={!mpr.curvedPath.length} ariaLabel="Undo curved MPR point" title="Remove the last traced point">
+          <Undo2 size={12} />
+        </Btn>
+        <Btn onClick={clearCurve} disabled={!mpr.curvedPath.length} ariaLabel="Clear curved MPR path" title="Clear the traced path">
+          <Trash2 size={12} />
+        </Btn>
+        {mpr.curvedDrawing && <span className="text-[10.5px] text-[#8abaff]">Click the axial pane to add points</span>}
+        {maxId && (
+          <Btn onClick={() => toggleMax(maxId)} ariaLabel="Restore layout" title="Back to the four-pane layout">
             <span className="flex items-center gap-1.5">
               <Minimize2 size={13} /> Restore layout
             </span>
           </Btn>
         )}
-        {!maxPlane && (
+        {!maxId && (
           <span className="hidden items-center gap-1 text-[11px] text-gray-500 lg:flex">
-            <Maximize2 size={11} /> double-click a plane to maximise it
+            <Maximize2 size={11} /> double-click a pane to maximise it
           </span>
         )}
         <div className="flex-1" />
@@ -126,89 +129,7 @@ export default function MprModule() {
         </Btn>
       </div>
 
-      {/* Bone segmentation bar */}
-      <div className="touch-bar flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-black bg-[#1f242b] px-3 py-1.5 text-[11.5px] text-gray-300">
-        <span className="flex items-center gap-1.5 font-semibold text-white">
-          <Bone size={13} /> Bone
-        </span>
-        {!isCT ? (
-          <span className="text-amber-400">Bone removal needs a CT series (Hounsfield units)</span>
-        ) : (
-          <>
-            <button
-              onClick={() => runBone()}
-              className="flex items-center gap-1.5 rounded-sm border border-[#4a5260] bg-[#363c46] px-2.5 py-0.5 text-[11.5px] text-gray-100 hover:bg-[#4a5260]"
-              title="Auto-detect bone margins and segment the skeleton"
-            >
-              {hasMask ? 'Re-segment' : 'Segment bone'}
-            </button>
-            {info && (
-              <span className="tabular-nums text-gray-400" data-bone-info>
-                {info.boneParts} part{info.boneParts !== 1 ? 's' : ''} · {info.percent.toFixed(1)}% · {info.boneVoxels.toLocaleString()} vox · rim {Math.round(info.rimHU)} HU
-              </span>
-            )}
-            <div className="mx-1 h-5 w-px bg-[#3b424d]" />
-            <label className="flex items-center gap-1.5">
-              Threshold
-              <input type="range" min={150} max={1500} step={5} value={p.threshold} onChange={(e) => setBoneParams({ threshold: +e.target.value })} className="w-24 accent-[#3d8bfd]" />
-              <span className="w-12 tabular-nums text-gray-100">{p.threshold}</span>
-            </label>
-            <label className="flex items-center gap-1.5">
-              Edge
-              <input type="range" min={0} max={1} step={0.05} value={p.edge} onChange={(e) => setBoneParams({ edge: +e.target.value })} className="w-20 accent-[#3d8bfd]" />
-              <span className="w-10 tabular-nums text-gray-100">{p.edge.toFixed(2)}</span>
-            </label>
-            <label className="flex items-center gap-1.5">
-              Margin
-              <input type="range" min={0} max={8} step={0.5} value={p.margin} onChange={(e) => setBoneParams({ margin: +e.target.value })} className="w-20 accent-[#3d8bfd]" />
-              <span className="w-12 tabular-nums text-gray-100">{p.margin.toFixed(1)} mm</span>
-            </label>
-            <label className="flex items-center gap-1.5" title="Reject bright structures this thin (contrast vessels) while keeping bone">
-              Vessel
-              <input type="range" min={0} max={6} step={0.5} value={p.vessel} onChange={(e) => setBoneParams({ vessel: +e.target.value })} className="w-20 accent-[#3d8bfd]" />
-              <span className="w-12 tabular-nums text-gray-100">{p.vessel.toFixed(1)} mm</span>
-            </label>
-            <div className="mx-1 h-5 w-px bg-[#3b424d]" />
-            <div className="flex overflow-hidden rounded-sm border border-[#4a5260]">
-              <button
-                className={`flex items-center gap-1 px-2 py-0.5 text-[11px] ${bone?.brush === 'add' ? 'bg-[#3d8bfd] text-white' : 'bg-[#2a2f37] text-gray-200 hover:bg-[#3a4150]'}`}
-                onClick={() => setBoneBrush('add')}
-                disabled={!hasMask}
-                title="Add voxels to the bone segmentation"
-              >
-                <Plus size={11} /> Add
-              </button>
-              <button
-                className={`flex items-center gap-1 px-2 py-0.5 text-[11px] ${bone?.brush === 'subtract' ? 'bg-[#e05a5a] text-white' : 'bg-[#2a2f37] text-gray-200 hover:bg-[#3a4150]'}`}
-                onClick={() => setBoneBrush('subtract')}
-                disabled={!hasMask}
-                title="Remove voxels from the bone segmentation"
-              >
-                <Minus size={11} /> Subtract
-              </button>
-            </div>
-            <label className="flex items-center gap-1.5">
-              Brush
-              <input type="range" min={1} max={10} step={0.5} value={bone?.brushSize ?? 4} onChange={(e) => setBoneBrushSize(+e.target.value)} className="w-20 accent-[#3d8bfd]" />
-              <span className="w-12 tabular-nums text-gray-100">{(bone?.brushSize ?? 4).toFixed(1)} mm</span>
-            </label>
-            <Btn
-              onClick={() => setTool('left', 'bone-brush')}
-              pressed={brush}
-              disabled={!hasMask}
-              ariaLabel="Bone brush tool"
-              title="Paint bone segmentation in the MPR panes (Add / Subtract mode above)"
-              className={brush ? '!border-[#3d8bfd] !bg-[#3d8bfd]/25' : ''}
-            >
-              <span className="flex items-center gap-1">
-                <Paintbrush size={12} /> Brush
-              </span>
-            </Btn>
-          </>
-        )}
-      </div>
-
-      {/* MPR viewport */}
+      {/* MPR and curved-MPR panes */}
       <div className="relative min-h-0 flex-1 bg-[#0b0d10] p-[2px]">
         {mpr.status === 'loading' ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-gray-300">
@@ -217,23 +138,29 @@ export default function MprModule() {
               <div className="h-full bg-[#3d8bfd] transition-all" style={{ width: `${Math.round(mpr.progress * 100)}%` }} />
             </div>
           </div>
-        ) : maxPlane ? (
+        ) : maxId ? (
           <div className="grid h-full w-full" style={{ gridTemplateColumns: 'minmax(0,1fr)', gridTemplateRows: 'minmax(0,1fr)' }}>
-            <Viewport key={`max-${maxPlane}`} id={maxPlane} />
+            {maxId === CURVED_MPR_ID ? (
+              <CurvedMprPane />
+            ) : (
+              <div data-mpr-plane={MPR_PLANES[maxId]} className="h-full min-h-0 min-w-0 [&>div]:h-full [&>div]:w-full">
+                <Viewport key={`max-${maxId}`} id={maxId} />
+              </div>
+            )}
           </div>
         ) : (
           <div className="grid h-full w-full gap-[2px]" style={{ gridTemplateColumns: '1fr 1fr', gridTemplateRows: 'minmax(0,1fr) minmax(0,1fr)' }}>
-            <div className="min-h-0 min-w-0 [&>div]:h-full [&>div]:w-full">
+            <div data-mpr-plane="axial" className="min-h-0 min-w-0 [&>div]:h-full [&>div]:w-full">
               <Viewport id={MPR_IDS[0]} />
             </div>
-            <div className="min-h-0 min-w-0 [&>div]:h-full [&>div]:w-full">
+            <div data-mpr-plane="coronal" className="min-h-0 min-w-0 [&>div]:h-full [&>div]:w-full">
               <Viewport id={MPR_IDS[1]} />
             </div>
-            <div className="min-h-0 min-w-0 [&>div]:h-full [&>div]:w-full">
+            <div data-mpr-plane="sagittal" className="min-h-0 min-w-0 [&>div]:h-full [&>div]:w-full">
               <Viewport id={MPR_IDS[2]} />
             </div>
-            <div className="min-h-0 min-w-0 flex items-center justify-center text-[10.5px] text-gray-600">
-              <span className="[writing-mode:vertical-rl]">MPR · 3 planes</span>
+            <div className="min-h-0 min-w-0 [&>div]:h-full [&>div]:w-full">
+              <CurvedMprPane />
             </div>
           </div>
         )}

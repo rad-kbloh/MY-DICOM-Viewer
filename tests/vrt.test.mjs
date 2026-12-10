@@ -17,8 +17,12 @@ try {
   ({ chromium } = await import(alt));
 }
 
-const URL = 'file:///home/user/sandbox/dist/index.html?debug';
-const ck = (n, o, x = '') => console.log((o ? 'PASS ' : 'FAIL ') + n + (x ? '  ' + x : ''));
+const APP_URL = process.env.APP_URL ?? new URL('../dist/index.html?debug', import.meta.url).href;
+const failures = [];
+const ck = (n, o, x = '') => {
+  if (!o) failures.push(n);
+  console.log((o ? 'PASS ' : 'FAIL ') + n + (x ? '  ' + x : ''));
+};
 const P = '[data-vrt-panel]';
 
 const browser = await chromium.launch({ args: ['--no-sandbox'] });
@@ -36,7 +40,7 @@ await page.addInitScript(() => {
     /* file:// */
   }
 });
-await page.goto(URL);
+await page.goto(APP_URL);
 await page.waitForFunction(() => window.__store.getState().studies.length > 0 && !window.__store.getState().ui.busy, null, { timeout: 60000 });
 await page.waitForTimeout(2000);
 
@@ -298,7 +302,7 @@ await page.locator(`${P} [aria-label="Mode: MIP"]`).click();
 await settle(900);
 const page2 = await ctx.newPage();
 page2.on('pageerror', (e) => errs.push('p2: ' + e.message));
-await page2.goto(URL);
+await page2.goto(APP_URL);
 await page2.waitForFunction(() => window.__store.getState().studies.length > 0 && !window.__store.getState().ui.busy, null, { timeout: 60000 });
 await page2.waitForTimeout(1500);
 await page2.keyboard.down('Shift');
@@ -452,7 +456,7 @@ await page.keyboard.press('m');
 await page.waitForFunction(() => window.__store.getState().mpr?.status === 'ready', null, { timeout: 30000 });
 await page.waitForTimeout(700);
 const planes = () => page.evaluate(() => [...document.querySelectorAll('main canvas')].filter((c) => !c.className.includes('pointer-events-none')).length);
-ck('MPR still shows three planes', (await planes()) === 3);
+ck('MPR still shows three orthogonal panes and curved MPR', (await page.locator('[data-mpr-plane], [data-curved-mpr]').count()) === 4 && (await page.locator('[data-curved-mpr]').count()) === 1);
 await page.locator('button[aria-label="Toggle crosshair"]').click();
 await page.waitForTimeout(400);
 ck('MPR crosshair still toggles', (await page.evaluate(() => window.__store.getState().mpr.crosshair)) === false);
@@ -462,3 +466,7 @@ ck('exiting MPR is unaffected by the VRT changes', (await page.evaluate(() => wi
 
 console.log(errs.length ? '\nERRORS:\n' + errs.slice(0, 8).join('\n') : '\nno console errors');
 await browser.close();
+if (failures.length) {
+  console.error(`\n${failures.length} browser check(s) failed:\n${failures.map((name) => `- ${name}`).join('\n')}`);
+  process.exitCode = 1;
+}

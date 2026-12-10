@@ -115,7 +115,7 @@ of an open group to collapse it again. The old caption row is gone.
 | **Image** | Presets ▾ · Invert · Color ▾ · **│** · Overlay ▾ (text overlay, ruler, markers) · Tags |
 | **Transform** | Rotate (drag tool) · Transform ▾ (flip H/V, rotate 90° left/right, 180°, reset) · Reset |
 | **Series** | Cine ▾ · Sync ▾ |
-| **3D · Compare** | **MPR/VRT** (merged 4-viewport workspace, `M`) · VRT (`Shift+V`) · **Vessels** (vessel analysis, Shift+V) · **DSA ▾** (click = on / off; arrow = mask choice and pixel shift) · Compare ▾ (PET-CT fusion, pre/post-contrast subtraction) |
+| **3D · Compare** | **MPR** (four-plane MPR workspace, `M`) · **VRT** (3D volume rendering, `Shift+V`) · **Vessels** (vessel analysis, Shift+V) · **DSA ▾** (click = on / off; arrow = mask choice and pixel shift) · Compare ▾ (PET-CT fusion, pre/post-contrast subtraction) |
 | **App** | Browser · Layout ▾ · Full screen · Settings · Help |
 
 A small **triangle at the far right of the bar** folds the entire toolbar away, leaving a
@@ -195,17 +195,15 @@ mapped onto the displayed grid in patient space, so different matrix sizes and s
 
 ## 3D views: MPR and VRT
 
-MPR and VRT are now **one merged workspace** with **four viewports**: three MPR planes (axial,
-coronal, sagittal) and one VRT (3D volume rendering) pane, laid out in a 2 × 2 grid inside the
-main window. They share a single reconstructed volume, so opening the workspace builds the
-volume once and all four panes use it. Buttons: **3D · Compare → MPR/VRT** (`M`) or **VRT**
-(`Shift+V`).
+MPR and VRT are **separate workspaces**. The MPR workspace has four panes in a 2 × 2 grid:
+axial, coronal, sagittal, and a curved reformat traced from the axial pane. The VRT workspace
+is a separate 3D volume-rendering view. Open them with **3D · Compare → MPR** (`M`) and
+**VRT** (`Shift+V`); each workspace builds the volume it needs.
 
 ### MPR panes
 
-* **Maximise a plane or the VRT** — double-click axial, coronal, sagittal or the VRT pane to give it the whole
+* **Maximise a pane** — double-click axial, coronal, sagittal, or curved MPR to give it the whole
   area; double-click again (or **Restore layout** in the bar) to get the four-pane layout back.
-  Works with any mouse tool except while drawing a polygon; leaving the workspace always restores the layout.
 * **Crosshair on / off** — the **Crosshair** button in the MPR bar (or `C`) shows or hides the
   crosshair lines. While it is off the planes are independent: clicking no longer moves the other
   planes (each still scrolls with the wheel), and the left button is handed to *Windowing* until
@@ -223,11 +221,15 @@ volume once and all four panes use it. Buttons: **3D · Compare → MPR/VRT** (`
   tilted planes can be maximised like any other. Oblique slices are resampled with trilinear interpolation (about
   20 ms for 512 × 512); pixels outside the volume show its minimum. Video export still uses the orthogonal stacks
   (the export dialog says so while the planes are tilted).
+* **Curved MPR** — turn on **Trace curve**, then click at least two points along the anatomy in
+  the axial pane. The curved pane builds a smoothed, uniformly sampled reformat along the trace
+  through the complete slice stack. **Undo** removes the last point; **Clear** removes the path.
 
-### VRT pane
+### VRT workspace
 
-A WebGL2 ray-marcher in the fourth pane. It has a compact control bar with **Rotate / Scissor**,
-**Spin**, **Reset view**, **PNG**, and **Undo / Reset cuts**.
+A standalone WebGL2 ray-marcher with a compact control bar for **Rotate / Scissor / Brush**,
+**Bone removal**, **Spin**, **Reset view**, **PNG**, and **Undo / Reset cuts**. The sliders and
+segmentation settings are in the **VRT settings** side panel.
 
 **Scissor** removes structures (ribs, table, skin…) so what lies behind them can be seen:
 
@@ -239,16 +241,17 @@ A WebGL2 ray-marcher in the fourth pane. It has a compact control bar with **Rot
   when you rotate; **Undo** removes the latest cut and **Reset cuts** restores everything.
   Up to 255 cuts can be stacked.
 
-Mouse: drag = rotate (or draw, with the scissors — **right / middle-button drag always rotates**), wheel = zoom,
-**double-click = maximise / restore** (toggles the VRT between the four-pane layout and a single full-view pane;
-**Reset view** in the bar resets the camera). The volume follows the cursor ("inverted" camera orbit).
+Mouse: drag = rotate (or draw, with the scissors — **right / middle-button drag always rotates**), wheel = zoom;
+**Reset view** resets the camera. The volume follows the cursor ("inverted" camera orbit).
 Touch: one finger rotates / draws, two fingers pinch to zoom.
 
 ### Smart bone segmentation
 
-**Segment bone** (in the **Bone** bar, or *Settings → Bone removal*) strips the skeleton from the 3D view while keeping
-contrast-filled vessels. A plain HU threshold cannot do this — a bright vessel and a rib are both "bright", and a fixed
-threshold always leaves a grey rind of partial-volume voxels at the bone margin — so the volume is **edge-segmented** instead:
+In the **VRT** module, **Remove bone** segments the CT and removes the skeleton on its first use; the VRT settings panel
+also offers **Segment bone / Re-segment bone** when you want to build or refresh the mask without applying the removal.
+The workflow keeps contrast-filled vessels where possible. A plain HU threshold cannot do this — a bright vessel and a rib
+are both "bright", and a fixed threshold always leaves a grey rind of partial-volume voxels at the bone margin — so the
+volume is **edge-segmented** instead:
 
 1. **Seed** — voxels at or above the **threshold** are cortical bone. Connected dense regions smaller than **min size**
    (default 100 mm³) are kept (calcifications, stents, clips). A morphological **opening** of **Vessel** radius
@@ -263,7 +266,7 @@ threshold always leaves a grey rind of partial-volume voxels at the bone margin 
 4. **Leak guard** — band-grown regions not connected to real bone (partial-volume shell bleeding into a vessel or the
    table) are severed by a flood-fill from the seed; the seed itself is always preserved.
 5. **Seal** — before hole-filling, a morphological **closing** (dilate then erode, **not** constrained by the HU band,
-   **Seal** default 2 mm) bridges the gaps in the cortex ring. Real foramina, vascular channels and air pockets sit
+   **Seal** default 6 mm) bridges the gaps in the cortex ring. Real foramina, vascular channels and air pockets sit
    *below* the band, so a band-constrained dilation cannot cross them and the hole-fill's border flood leaks through
    into the marrow cavity, marking it "outside". The closing bridges gaps smaller than the radius regardless of their
    HU (the erode restores the boundary, so soft tissue is not eaten), making the marrow truly enclosed.
@@ -272,23 +275,23 @@ threshold always leaves a grey rind of partial-volume voxels at the bone margin 
    everything outside; any non-mask voxel not reached is enclosed by bone and is filled. This captures the **whole
    bone — cortex shell plus marrow** — not just the shell, so the inner cavity is removed too.
 
-**Margin** (default 3 mm) is a hard cap on how far the growth may reach past the seed. The removed voxels are replaced by
+**Margin** (default 2 mm) is a hard cap on how far the growth may reach past the seed. The removed voxels are replaced by
 soft-tissue density, so surfaces stay closed. The mask is applied to the VRT as a single *Bone removal* cut and is
 **replaced** (not stacked) whenever it changes, so the 3D view always reflects the current segmentation.
 
-### Fine-tuning in the MPR panes
+### Bone-mask fine-tuning
 
-The segmented bone is shown as a translucent **amber overlay** on the MPR planes, so you can see exactly what will be
-removed and fine-tune it in 2D before it hits the 3D view.
+The mask and its segmentation settings live in the **VRT settings** panel. When the mask is shared with MPR, it is also
+shown as a translucent **amber overlay** on the MPR planes.
 
-* **Bone brush** — select the **Brush** tool (or the *Bone brush* toolbar option). Drag in any MPR pane to paint a sphere
-  of the configured **Brush** radius (1–10 mm) into the mask. **Add** mode paints bone; **Subtract** mode erases it.
-  The brush only affects voxels in the band (≥ 100 HU for *Add*), so soft tissue is never deleted. Every stroke updates
-  the mask, the MPR overlay, and the VRT cut in real time.
-* **Threshold / Edge / Margin / Vessel** sliders in the **Bone** bar re-segment the skeleton. Adjust them and click **Re-segment**
-  (or the brush edits accumulate on top of the current mask). **Vessel** controls how thin a bright structure must be to
-  be rejected as a contrast vessel rather than kept as bone — raise it if vessels leak through, lower it if thin bone is
-  being dropped.
+* **3D brush** — activate **Brush** in the VRT bar or settings panel, choose **Add / Subtract**, and drag over the
+  rendered surface. The picker ray-marches into the volume and paints a physical-mm sphere into the full-resolution mask;
+  Add is limited to voxels at or above 100 HU. Each stroke updates the active VRT removal cut immediately.
+* **MPR brush** — if you prefer a slice view, assign **Bone brush** to a mouse button and drag in an MPR pane. The same
+  mask, brush size and Add / Subtract mode are used; the overlay and VRT cut update together.
+* **Threshold / Edge / Margin / Vessel** settings can be adjusted in VRT. If a mask already exists, changing segmentation
+  settings re-segments it; **Re-segment bone** is also available explicitly. **Vessel** controls the thin-structure
+  rejection radius — raise it if vessels leak through, lower it if thin bone is being dropped.
 
 It needs a CT series in Hounsfield units (the controls are disabled for MR / PET) and takes about 2 s for a 512 × 512 × 57
 volume; volumes above 48 million voxels are analysed on a decimated grid and expanded back to full resolution.
@@ -308,7 +311,8 @@ very thin cortex may be missed by the auto-seed (paint it in with the brush).
 | **Window / opacity** | **Level / Width** shift and stretch the whole LUT (or the brightness window in MIP mode), **Opacity** scales its alpha curve; **Reset window**. |
 | **Shading** | on / off, **Ambient, Diffuse, Specular, Specular power** (Blinn-Phong, head-light). Lighting is applied only on real surfaces, so noise in homogeneous tissue stays smooth. |
 | **Rendering** | **Volume / MIP** (maximum intensity projection), **Perspective / Parallel** projection, **Quality** (128 – 512 samples), background colour (also used in saved PNGs). |
-| **Bone removal** | **Remove bone** (toggles the bone removal on/off — press to apply the segmentation as a *Bone removal* cut, press again to restore the bone), **Auto threshold** (or a manual **Threshold**, HU), **Margin** (mm), **Keep small** (mm³) — see *Smart bone removal* above. |
+| **Bone removal** | **Remove bone** (segments and removes on first use, then toggles remove / restore), **Segment / Re-segment bone**, automatic or manual **Threshold**, **Edge**, **Margin**, **Vessel**, **Keep small**, and advanced bridge / close / seal settings. |
+| **Fine-tuning brush** | Activate the 3D brush, choose **Add / Subtract**, and set a physical brush size in millimetres. |
 | **Mouse** | **Invert mouse direction** (on by default) for rotation. |
 
 All of these are remembered between sessions; **Reset rendering settings** restores the defaults. Edits to
@@ -356,14 +360,18 @@ npm run dev      # hot-reload dev server
 npm run build    # package for distribution
 npm run preview  # serve the built file locally
 
-node tests/vrt.test.mjs            # VRT feature tests against dist/ (needs playwright: npm i -D playwright)
-node tests/dsa-oblique.test.mjs    # DSA, pixel shift and oblique MPR tests
-node tests/bone.test.mjs           # smart bone removal: algorithm on synthetic volumes + UI on the demo CT
-node tests/vessel.test.mjs         # vessel analysis: segmentation → centreline → branches → plan → report/STL
+node tests/viewer-algorithms.test.mjs # curved MPR, physical brush, VRT mask replacement and ray-picking
+node tests/vrt.test.mjs              # VRT feature tests against dist/ (needs Playwright)
+node tests/dsa-oblique.test.mjs      # DSA, pixel shift and oblique MPR tests
+node tests/bone.test.mjs             # smart bone removal: synthetic volumes + UI on the demo CT
+node tests/vessel.test.mjs           # vessel analysis: segmentation → centreline → branches → plan → report/STL
 ```
 
-Append `?debug` to the URL to expose `window.__store` and `window.__getFrame` in the
-console; append `?empty` to skip the built-in sample study.
+Append `?debug` to the URL to expose `window.__store`, `window.__getFrame`, and the active VRT renderer
+(`window.__vrt`) in the console; append `?empty` to skip the built-in sample study.
+
+The browser suites also need Playwright's Chromium binary (`npx playwright install chromium`). They default to the
+built `dist/index.html?debug`; set `APP_URL` to target a running debug-enabled app instead.
 
 ## 6. Scope
 

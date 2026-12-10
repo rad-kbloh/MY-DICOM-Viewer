@@ -1,4 +1,4 @@
-/** User-adjustable VRT options, remembered between sessions (localStorage). */
+/** VRT options remembered between sessions (localStorage). */
 
 export interface VrtSettings {
   /** global opacity multiplier of the transfer function */
@@ -17,14 +17,20 @@ export interface VrtSettings {
   background: string;
   /** rotate the volume with the cursor ("grab it") instead of orbiting the camera */
   invertMouse: boolean;
-  /** bone removal: take the threshold from the histogram */
+  /** smart bone segmentation: use an automatic histogram threshold */
   boneAuto: boolean;
-  /** bone removal: dense-bone threshold (HU) when not automatic */
+  /** smart bone segmentation parameters */
   boneThreshold: number;
-  /** bone removal: how far the removal grows beyond the bone (mm) */
+  boneEdge: number;
   boneMargin: number;
-  /** bone removal: dense objects smaller than this (mm³) are kept */
   boneMinSize: number;
+  boneBridge: number;
+  boneClose: number;
+  boneVessel: number;
+  boneSeal: number;
+  /** fine-tuning brush options */
+  boneBrushMode: 'add' | 'subtract';
+  boneBrushSize: number;
   /** settings panel open */
   panel: boolean;
 }
@@ -43,8 +49,15 @@ export const VRT_DEFAULTS: VrtSettings = {
   invertMouse: true,
   boneAuto: true,
   boneThreshold: 300,
+  boneEdge: 0.5,
   boneMargin: 2,
   boneMinSize: 100,
+  boneBridge: 1.5,
+  boneClose: 1,
+  boneVessel: 2,
+  boneSeal: 6,
+  boneBrushMode: 'add',
+  boneBrushSize: 4,
   panel: true,
 };
 
@@ -74,13 +87,20 @@ export function loadVrtSettings(): VrtSettings {
     num('specPower', 1, 128);
     num('steps', 64, 512);
     num('boneThreshold', 150, 3000);
+    num('boneEdge', 0, 1);
     num('boneMargin', 0, 8);
     num('boneMinSize', 0, 2000);
+    num('boneBridge', 0, 8);
+    num('boneClose', 0, 8);
+    num('boneVessel', 0, 8);
+    num('boneSeal', 0, 12);
+    num('boneBrushSize', 1, 10);
     bool('ortho');
     bool('shading');
     bool('invertMouse');
     bool('boneAuto');
     bool('panel');
+    if (o.boneBrushMode === 'add' || o.boneBrushMode === 'subtract') out.boneBrushMode = o.boneBrushMode;
     if (o.mode === 'vr' || o.mode === 'mip') out.mode = o.mode;
     if (typeof o.background === 'string' && /^#[0-9a-f]{6}$/i.test(o.background)) out.background = o.background;
   } catch {

@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bone, Download, Pause, Play, RefreshCw, Rotate3d, Scissors, Undo2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bone, Download, Paintbrush, Pause, Play, RefreshCw, Rotate3d, Scissors, SlidersHorizontal, Undo2 } from 'lucide-react';
 import { useStore } from '../state/store';
 import { findSeries } from '../dicom/library';
-import type { Volume } from '../viewer/volume';
-import { VRT_PRESETS, VrtRenderer, defaultPresetFor, resolvePreset } from '../viewer/vrt';
+import type { Cursor, Volume } from '../viewer/volume';
+import { VRT_PRESETS, VrtRenderer, defaultPresetFor, resolvePreset, volumeHistogram } from '../viewer/vrt';
 import type { VrtPoint } from '../viewer/vrt';
 import { VRT_DEFAULTS, loadVrtSettings, saveVrtSettings } from '../viewer/vrtSettings';
-import { BONE_FILL_HU } from '../viewer/boneSegment';
+import { BONE_FILL_HU, BONE_LOW_HU, SMART_BONE_DEFAULTS } from '../viewer/boneSegment';
+import type { SmartBoneParams } from '../viewer/boneSegment';
+import { autoBoneThreshold } from '../viewer/boneRemoval';
+import VrtPanel from './VrtPanel';
 import { Btn } from './ui';
 
 type Pt = { x: number; y: number };
-type Tool = 'rotate' | 'scissor';
+type Tool = 'rotate' | 'scissor' | 'bone-brush';
 type Shape = 'lasso' | 'rect';
 type CutMode = 'inside' | 'outside';
 
@@ -20,25 +23,43 @@ const segBtn = (on: boolean) =>
 const mipDefault = (v: Volume) => (v.unit === 'HU' ? { wl: 250, ww: 1000 } : { wl: (v.min + v.max) / 2, ww: Math.max(v.max - v.min, 1e-6) });
 
 /**
- * The VRT pane of the merged MPR/VRT workspace.
- *
- * Renders the volume in a grid cell alongside the three MPR planes. It shares the volume
- * and the bone mask with the rest of the workspace: the MPR panes paint the mask with the
- * brush, and this pane applies the mask as a cut whenever the mask changes (bone.dirty).
+ * The VRT workspace owns segmentation settings and the bone-removal cut. The same mask is
+ * shared with MPR for optional 2D brush touch-ups; VRT ray-picks 3D brush strokes and keeps
+ * its named removal cut synchronized with every mask update.
  */
 export default function VrtPane() {
   const vrt = useStore((s) => s.vrt)!;
   const studies = useStore((s) => s.studies);
   const bone = useStore((s) => s.bone);
+  const runBone = useStore((s) => s.runBone);
+  const setBoneBrush = useStore((s) => s.setBoneBrush);
+  const setBoneBrushSize = useStore((s) => s.setBoneBrushSize);
+  const [cfg, setCfg] = useState<typeof VRT_DEFAULTS>(loadVrtSettings);
   const vol = vrt.volume;
+  const boneForSeries = bone?.seriesUid === vrt.seriesUid ? bone : null;
+  const boneMask = boneForSeries?.mask ?? null;
+  const isCT = vol?.unit === 'HU';
+  const autoT = useMemo(() => (vol && isCT ? autoBoneThreshold(vol) : SMART_BONE_DEFAULTS.threshold), [vol, isCT]);
+  const boneParams = useMemo<SmartBoneParams>(
+    () => ({
+      threshold: cfg.boneAuto ? autoT : cfg.boneThreshold,
+      edge: cfg.boneEdge,
+      margin: cfg.boneMargin,
+      minSize: cfg.boneMinSize,
+      bridge: cfg.boneBridge,
+      close: cfg.boneClose,
+      vessel: cfg.boneVessel,
+      seal: cfg.boneSeal,
+    }),
+    [autoT, cfg.boneAuto, cfg.boneBridge, cfg.boneClose, cfg.boneEdge, cfg.boneMargin, cfg.boneMinSize, cfg.boneSeal, cfg.boneThreshold, cfg.boneVessel]
+  );
+  const boneSettingsKey = JSON.stringify({ ...boneParams, auto: cfg.boneAuto });
 
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
   const rRef = useRef<VrtRenderer | null>(null);
   const painted = useRef(false);
-  /** remembers the last mask we applied so a no-op dirty flag does not re-cut */
-  const appliedSig = useRef('');
 
   const [error, setError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
@@ -50,9 +71,15 @@ export default function VrtPane() {
   const [cuts, setCuts] = useState(0);
   const [working, setWorking] = useState(false);
   const [boneApplied, setBoneApplied] = useState(false);
+  const appliedMask = useRef<Uint8Array | null>(null);
+  const segmentationKey = useRef('');
+  const applyAfterSegmentation = useRef(false);
 
-  const [cfg] = useState<typeof VRT_DEFAULTS>(loadVrtSettings);
   useEffect(() => saveVrtSettings(cfg), [cfg]);
+  useEffect(() => {
+    setBoneBrush(cfg.boneBrushMode);
+    setBoneBrushSize(cfg.boneBrushSize);
+  }, [cfg.boneBrushMode, cfg.boneBrushSize, setBoneBrush, setBoneBrushSize]);
 
   const [presetId, setPresetId] = useState('bone');
   const [points, setPoints] = useState<VrtPoint[]>([]);
@@ -63,6 +90,13 @@ export default function VrtPane() {
 
   const series = findSeries(studies, vrt.seriesUid);
   const meta = series?.images[0]?.inst.meta;
+  const hist = useMemo(() => (vol ? volumeHistogram(vol) : null), [vol]);
+  const maxBoneThreshold = vol ? Math.max(300, Math.min(1500, Math.ceil(vol.max / 5) * 5)) : 1500;
+
+  const patchCfg = useCallback(
+    (patch: Partial<typeof VRT_DEFAULTS>) => setCfg((current) => ({ ...current, ...patch })),
+    []
+  );
 
   const choosePreset = useCallback(
     (id: string, v: Volume | null = vol) => {
@@ -85,8 +119,8 @@ export default function VrtPane() {
   }, [vol]);
 
   // latest values for the long-lived pointer handlers
-  const opt = useRef({ tool, shape, cutMode, depth, invert: cfg.invertMouse });
-  opt.current = { tool, shape, cutMode, depth, invert: cfg.invertMouse };
+  const opt = useRef({ tool, shape, cutMode, depth, invert: cfg.invertMouse, brushMode: cfg.boneBrushMode, brushSize: cfg.boneBrushSize });
+  opt.current = { tool, shape, cutMode, depth, invert: cfg.invertMouse, brushMode: cfg.boneBrushMode, brushSize: cfg.boneBrushSize };
 
   // ---------------------------------------------------------------- renderer lifecycle
   useEffect(() => {
@@ -102,6 +136,9 @@ export default function VrtPane() {
       return;
     }
     rRef.current = renderer;
+    if (typeof window !== 'undefined' && /[?&]debug\b/.test(window.location.search)) {
+      (window as unknown as { __vrt?: VrtRenderer }).__vrt = renderer;
+    }
     painted.current = false;
     setCuts(0);
     setReady(true);
@@ -142,6 +179,56 @@ export default function VrtPane() {
       g.stroke();
     };
 
+    const pickBoneVoxel = (p: Pt): Cursor | null => {
+      const state = useStore.getState();
+      const b = state.bone;
+      if (!b?.mask || b.seriesUid !== vol.seriesUid) return null;
+      const rect = canvas.getBoundingClientRect();
+      const ndcX = (p.x / Math.max(rect.width, 1)) * 2 - 1;
+      const ndcY = 1 - (p.y / Math.max(rect.height, 1)) * 2;
+      return renderer.pickVoxelAt(ndcX, ndcY, (index, value) => (b.brush === 'add' ? value >= BONE_LOW_HU && b.mask![index] === 0 : b.mask![index] !== 0));
+    };
+    const brushPoints: Cursor[] = [];
+    const appendBrushPoint = (p: Pt): Cursor | null => {
+      const voxel = pickBoneVoxel(p);
+      if (!voxel) return null;
+      const lastPoint = brushPoints[brushPoints.length - 1];
+      if (!lastPoint || Math.hypot((voxel.i - lastPoint.i) * vol.sx, (voxel.j - lastPoint.j) * vol.sy, (voxel.k - lastPoint.k) * vol.sz) >= 0.5) brushPoints.push(voxel);
+      return voxel;
+    };
+    const drawBrushCursor = (p: Pt, voxel: Cursor | null) => {
+      const g = overlay.getContext('2d')!;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const rectWidth = rect.width;
+      const rectHeight = rect.height;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, overlay.width, overlay.height);
+      const state = useStore.getState();
+      const radius = state.bone?.brushSize ?? opt.current.brushSize;
+      const color = (state.bone?.brush ?? opt.current.brushMode) === 'add' ? '#59d7ff' : '#ff7373';
+      let r = 8;
+      if (voxel) {
+        const center: [number, number, number] = [
+          ((voxel.i + 0.5) * renderer.world[0]) / vol.cols,
+          ((voxel.j + 0.5) * renderer.world[1]) / vol.rows,
+          ((voxel.k + 0.5) * renderer.world[2]) / vol.depth,
+        ];
+        const c = renderer.projectPoint(center);
+        const qx = renderer.projectPoint([center[0] + (radius * renderer.world[0]) / (vol.cols * vol.sx), center[1], center[2]]);
+        const qy = renderer.projectPoint([center[0], center[1] + (radius * renderer.world[1]) / (vol.rows * vol.sy), center[2]]);
+        r = Math.max(5, Math.hypot((qx[0] - c[0]) * rectWidth / 2, (qx[1] - c[1]) * rectHeight / 2), Math.hypot((qy[0] - c[0]) * rectWidth / 2, (qy[1] - c[1]) * rectHeight / 2));
+      }
+      g.beginPath();
+      g.arc(p.x, p.y, Math.min(60, r), 0, Math.PI * 2);
+      g.strokeStyle = 'rgba(0,0,0,0.8)';
+      g.lineWidth = 3;
+      g.stroke();
+      g.strokeStyle = color;
+      g.lineWidth = 1.5;
+      g.stroke();
+    };
+
     const applyCut = async (pts: Pt[]) => {
       const W = host.getBoundingClientRect().width;
       const H = host.getBoundingClientRect().height;
@@ -174,7 +261,7 @@ export default function VrtPane() {
     };
 
     const pts = new Map<number, Pt>();
-    let gesture: 'rotate' | 'cut' | null = null;
+    let gesture: 'rotate' | 'cut' | 'brush' | null = null;
     let lasso: Pt[] | null = null;
     let rect0: Pt | null = null;
     let rectEnd: Pt | null = null;
@@ -200,15 +287,23 @@ export default function VrtPane() {
       }
       last = p;
       const secondary = e.pointerType === 'mouse' && e.button !== 0;
-      if (opt.current.tool === 'scissor' && !secondary) {
+      if (opt.current.tool === 'bone-brush' && !secondary) {
+        gesture = 'brush';
+        brushPoints.length = 0;
+        const voxel = appendBrushPoint(p);
+        drawBrushCursor(p, voxel);
+      } else if (opt.current.tool === 'scissor' && !secondary) {
         gesture = 'cut';
         if (opt.current.shape === 'lasso') lasso = [p];
         else { rect0 = p; rectEnd = p; }
       } else gesture = 'rotate';
     };
     const move = (e: PointerEvent) => {
-      if (!pts.has(e.pointerId)) return;
       const p = local(e);
+      if (!pts.has(e.pointerId)) {
+        if (opt.current.tool === 'bone-brush') drawBrushCursor(p, pickBoneVoxel(p));
+        return;
+      }
       pts.set(e.pointerId, p);
       if (pts.size === 2) {
         const d = two();
@@ -217,7 +312,10 @@ export default function VrtPane() {
         renderer.render();
         return;
       }
-      if (gesture === 'cut') {
+      if (gesture === 'brush') {
+        const voxel = appendBrushPoint(p);
+        drawBrushCursor(p, voxel);
+      } else if (gesture === 'cut') {
         if (lasso) {
           const l = lasso[lasso.length - 1];
           if (Math.hypot(p.x - l.x, p.y - l.y) > 2) lasso.push(p);
@@ -243,6 +341,15 @@ export default function VrtPane() {
       }
       const g = gesture;
       gesture = null;
+      if (g === 'brush') {
+        clearOverlay();
+        if (brushPoints.length) {
+          const state = useStore.getState();
+          state.brushStroke(brushPoints, state.bone?.brushSize ?? opt.current.brushSize, state.bone?.brush ?? opt.current.brushMode);
+        }
+        brushPoints.length = 0;
+        return;
+      }
       if (g !== 'cut') return;
       let shapePts: Pt[] | null = null;
       if (lasso && lasso.length >= 3) shapePts = lasso;
@@ -256,6 +363,7 @@ export default function VrtPane() {
     const cancel = (e: PointerEvent) => {
       pts.delete(e.pointerId);
       gesture = null; lasso = null; rect0 = null; rectEnd = null;
+      brushPoints.length = 0;
       clearOverlay();
     };
     const wheel = (e: WheelEvent) => {
@@ -263,30 +371,30 @@ export default function VrtPane() {
       renderer.zoom(Math.exp(e.deltaY * 0.0012));
       renderer.render();
     };
-    const dbl = () => {
-      // double-click toggles the VRT between the four-pane layout and a single full-view pane
-      const st = useStore.getState();
-      st.toggleMaximize('vrt');
-    };
     const menu = (e: Event) => e.preventDefault();
+    const leave = () => { if (pts.size === 0) clearOverlay(); };
     canvas.addEventListener('pointerdown', down);
     canvas.addEventListener('pointermove', move);
+    canvas.addEventListener('pointerleave', leave);
     canvas.addEventListener('pointerup', up);
     canvas.addEventListener('pointercancel', cancel);
     canvas.addEventListener('wheel', wheel, { passive: false });
-    canvas.addEventListener('dblclick', dbl);
     canvas.addEventListener('contextmenu', menu);
 
     return () => {
       ro.disconnect();
       canvas.removeEventListener('pointerdown', down);
       canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerleave', leave);
       canvas.removeEventListener('pointerup', up);
       canvas.removeEventListener('pointercancel', cancel);
       canvas.removeEventListener('wheel', wheel);
-      canvas.removeEventListener('dblclick', dbl);
       canvas.removeEventListener('contextmenu', menu);
       renderer.dispose();
+      if (typeof window !== 'undefined') {
+        const debugWindow = window as unknown as { __vrt?: VrtRenderer };
+        if (debugWindow.__vrt === renderer) delete debugWindow.__vrt;
+      }
       rRef.current = null;
       setReady(false);
     };
@@ -314,6 +422,10 @@ export default function VrtPane() {
 
   useEffect(() => {
     if (tool === 'scissor') setSpin(false);
+    if (tool !== 'bone-brush' && overlayRef.current) {
+      const canvas = overlayRef.current;
+      canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+    }
   }, [tool]);
 
   useEffect(() => {
@@ -330,52 +442,110 @@ export default function VrtPane() {
     return () => cancelAnimationFrame(raf);
   }, [spin, ready]);
 
-  // ---------------------------------------------------------------- apply the shared bone mask
-  // The MPR panes paint the mask with the brush; whenever it changes, re-apply it as a
-  // single 'Bone removal' cut in the renderer. The cut is replaced (not stacked) so the
-  // VRT always reflects the current mask.
-  const boneOn = !!bone?.mask && boneApplied;
-
-  const applyBone = () => {
+  // ---------------------------------------------------------------- bone segmentation, removal, and live mask replacement
+  const boneOn = !!boneMask && boneApplied;
+  const removeBone = useCallback(() => {
     const r = rRef.current;
-    if (!r || !ready || !bone?.mask) return;
-    // remove any previous bone cut so the new mask replaces it
-    const prevId = r.hasCut('Bone removal');
-    if (prevId > 0) r.removeCut(prevId);
-    const removed = r.applyMask(bone.mask, 'Bone removal', BONE_FILL_HU);
+    if (r) {
+      const id = r.hasCut('Bone removal');
+      if (id > 0) r.removeCut(id);
+      r.render();
+      setCuts(r.cuts);
+    }
+    appliedMask.current = null;
+    setBoneApplied(false);
+  }, []);
+
+  const applyBone = useCallback(() => {
+    const r = rRef.current;
+    if (!r || !ready || !boneMask) return;
+    if (!boneMask.some((value) => value !== 0)) {
+      appliedMask.current = boneMask;
+      setBoneApplied(false);
+      useStore.getState().toast('No bone voxels match the current segmentation settings', 'info');
+      return;
+    }
+    const removed = r.replaceMask(boneMask, 'Bone removal', BONE_FILL_HU);
+    if (removed < 0) {
+      useStore.getState().toast('Cut limit reached — reset the cuts to apply bone removal', 'error');
+      return;
+    }
+    appliedMask.current = boneMask;
+    setBoneApplied(true);
     r.render();
     setCuts(r.cuts);
-    if (removed < 0) useStore.getState().toast('Cut limit reached — reset the cuts to re-apply bone removal', 'error');
-    else if (removed > 0) useStore.getState().toast(`Bone removed: ${removed.toLocaleString()} voxels`, 'success');
-  };
+    if (removed > 0) useStore.getState().toast(`Bone removed: ${removed.toLocaleString()} voxels`, 'success');
+  }, [ready, boneMask]);
 
-  const removeBone = () => {
-    const r = rRef.current;
-    if (!r) return;
-    const id = r.hasCut('Bone removal');
-    if (id > 0) r.removeCut(id);
-    r.render();
-    setCuts(r.cuts);
-  };
-
-  // auto-re-apply when the mask changes (and bone removal is active)
   useEffect(() => {
     const r = rRef.current;
-    if (!r || !ready || !bone?.mask || !boneOn) return;
-    const sig = `${bone.mask.length}|${bone.info?.boneVoxels ?? 0}`;
-    if (sig === appliedSig.current) return;
-    // remove any previous bone cut so the new mask replaces it
-    const prevId = r.hasCut('Bone removal');
-    if (prevId > 0) r.removeCut(prevId);
-    const removed = r.applyMask(bone.mask, 'Bone removal', BONE_FILL_HU);
-    appliedSig.current = sig;
+    if (!r || !ready || !boneOn || !boneMask || appliedMask.current === boneMask) return;
+    if (!boneMask.some((value) => value !== 0)) {
+      const id = r.hasCut('Bone removal');
+      if (id > 0) r.removeCut(id);
+      appliedMask.current = boneMask;
+      setBoneApplied(false);
+      r.render();
+      setCuts(r.cuts);
+      return;
+    }
+    const removed = r.replaceMask(boneMask, 'Bone removal', BONE_FILL_HU);
+    if (removed < 0) {
+      appliedMask.current = null;
+      setBoneApplied(false);
+      useStore.getState().toast('Cut limit reached — reset the cuts to re-apply bone removal', 'error');
+      return;
+    }
+    appliedMask.current = boneMask;
     r.render();
     setCuts(r.cuts);
-    if (removed < 0) useStore.getState().toast('Cut limit reached — reset the cuts to re-apply bone removal', 'error');
-  }, [bone?.mask, boneOn, ready]);
+  }, [boneMask, boneOn, ready]);
 
-  // reset the applied flag when the volume changes (new segmentation needs a fresh apply)
-  useEffect(() => { setBoneApplied(false); appliedSig.current = ''; }, [vol]);
+  useEffect(() => {
+    setBoneApplied(false);
+    appliedMask.current = null;
+    segmentationKey.current = '';
+    applyAfterSegmentation.current = false;
+  }, [vol]);
+
+  const handleRunBone = useCallback(() => {
+    applyAfterSegmentation.current = false;
+    segmentationKey.current = boneSettingsKey;
+    void runBone(boneParams);
+  }, [boneParams, boneSettingsKey, runBone]);
+
+  const requestBoneRemoval = useCallback(() => {
+    if (boneForSeries?.running || !isCT) return;
+    if (boneMask) {
+      if (boneOn) removeBone();
+      else applyBone();
+      return;
+    }
+    applyAfterSegmentation.current = true;
+    segmentationKey.current = boneSettingsKey;
+    void runBone(boneParams);
+  }, [applyBone, boneForSeries?.running, boneMask, boneOn, boneParams, boneSettingsKey, isCT, removeBone, runBone]);
+
+  useEffect(() => {
+    if (boneMask && !segmentationKey.current) segmentationKey.current = boneSettingsKey;
+  }, [boneMask, boneSettingsKey]);
+
+  useEffect(() => {
+    if (!boneMask || !boneForSeries || boneForSeries.running || !segmentationKey.current || segmentationKey.current === boneSettingsKey) return;
+    segmentationKey.current = boneSettingsKey;
+    void runBone(boneParams);
+  }, [boneForSeries, boneMask, boneParams, boneSettingsKey, runBone]);
+
+  useEffect(() => {
+    if (!applyAfterSegmentation.current || boneForSeries?.running) return;
+    if (boneMask) {
+      applyAfterSegmentation.current = false;
+      applyBone();
+    } else if (boneForSeries) {
+      applyAfterSegmentation.current = false;
+      useStore.getState().toast('Bone segmentation did not produce a mask', 'error');
+    }
+  }, [applyBone, boneForSeries, boneMask]);
 
   // ---------------------------------------------------------------- actions
   const presetName = edited ? 'Custom' : (VRT_PRESETS.find((p) => p.id === presetId)?.name ?? '');
@@ -403,7 +573,12 @@ export default function VrtPane() {
   const undo = () => {
     const r = rRef.current;
     if (!r) return;
+    const wasBoneCut = r.cutLabels[r.cuts - 1] === 'Bone removal';
     r.undoCut();
+    if (wasBoneCut) {
+      appliedMask.current = null;
+      setBoneApplied(false);
+    }
     r.render();
     setCuts(r.cuts);
   };
@@ -411,26 +586,56 @@ export default function VrtPane() {
     const r = rRef.current;
     if (!r) return;
     r.resetCuts();
-    appliedSig.current = '';
+    appliedMask.current = null;
+    setBoneApplied(false);
     r.render();
     setCuts(0);
   };
 
   const scissorCuts = cuts - (boneOn ? 1 : 0);
 
+  const updatePoints = (next: VrtPoint[]) => {
+    setPoints(next);
+    setEdited(true);
+  };
+  const resetAll = () => {
+    if (!vol) return;
+    setCfg({ ...VRT_DEFAULTS, panel: cfg.panel });
+    choosePreset(defaultPresetFor(meta?.modality ?? '', vol.unit), vol);
+    setMipWin(mipDefault(vol));
+    setTool('rotate');
+    setSpin(false);
+  };
+
   return (
-    <div className="flex h-full min-h-0 w-full flex-col">
-      <div className="flex min-h-[28px] shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-black bg-[#2a2f37] px-2 py-1 text-[11px] text-gray-300">
+    <div className="relative flex h-full min-h-0 w-full">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="touch-bar flex min-h-[28px] shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-black bg-[#2a2f37] px-2 py-1 text-[11px] text-gray-300">
         <span className="font-semibold text-white">VRT</span>
         <span className="max-w-[140px] truncate text-gray-400">{meta?.seriesDescription || series?.description || '3D'}</span>
         <div className="flex overflow-hidden rounded-sm border border-[#4a5260]">
-          <button className={segBtn(!(tool === 'scissor'))} onClick={() => setTool('rotate')} aria-label="Rotate tool">
+          <button className={segBtn(tool === 'rotate')} onClick={() => setTool('rotate')} aria-label="Rotate tool">
             <Rotate3d size={11} /> Rotate
           </button>
           <button className={segBtn(tool === 'scissor')} onClick={() => setTool('scissor')} disabled={!ready} aria-label="Scissor tool">
             <Scissors size={11} /> Scissor
           </button>
+          <button className={segBtn(tool === 'bone-brush')} onClick={() => setTool('bone-brush')} disabled={!ready || !boneMask} aria-label="Bone brush tool">
+            <Paintbrush size={11} /> Brush
+          </button>
         </div>
+        <Btn
+          onClick={requestBoneRemoval}
+          disabled={!isCT || !!boneForSeries?.running}
+          pressed={boneOn}
+          ariaLabel="Bone removal"
+          title={boneOn ? 'Restore bone' : boneMask ? 'Remove the segmented bone' : 'Segment and remove bone'}
+          className={boneOn ? '!border-[#3d8bfd] !bg-[#3d8bfd]/25' : ''}
+        >
+          <span data-bone-label className="flex items-center gap-1">
+            <Bone size={11} /> {boneForSeries?.running ? `${applyAfterSegmentation.current ? 'Analysing' : 'Segmenting'} ${Math.round((boneForSeries.progress ?? 0) * 100)} %` : boneOn ? 'Restore bone' : 'Remove bone'}
+          </span>
+        </Btn>
         {tool === 'scissor' && (
           <>
             <div className="flex overflow-hidden rounded-sm border border-[#4a5260]">
@@ -448,7 +653,7 @@ export default function VrtPane() {
           </>
         )}
         <div className="flex-1" />
-        <Btn onClick={() => setSpin((v) => !v)} disabled={!ready || tool === 'scissor'} pressed={spin} ariaLabel="Spin" className={spin ? '!border-[#3d8bfd] !bg-[#3d8bfd]/25' : ''}>
+        <Btn onClick={() => setSpin((v) => !v)} disabled={!ready || tool !== 'rotate'} pressed={spin} ariaLabel="Spin" className={spin ? '!border-[#3d8bfd] !bg-[#3d8bfd]/25' : ''}>
           <span className="flex items-center gap-1">{spin ? <Pause size={11} /> : <Play size={11} />} Spin</span>
         </Btn>
         <Btn onClick={() => { rRef.current?.reset(); rRef.current?.render(); }} disabled={!ready} ariaLabel="Reset view">
@@ -457,27 +662,22 @@ export default function VrtPane() {
         <Btn onClick={saveSnapshot} disabled={!ready} ariaLabel="Save PNG">
           <Download size={11} />
         </Btn>
-        {bone?.mask && (
-          <Btn
-            onClick={boneApplied ? removeBone : applyBone}
-            disabled={!ready}
-            pressed={boneApplied}
-            ariaLabel={boneApplied ? 'Restore bone' : 'Remove bone'}
-            title={boneApplied ? 'Restore the removed bone' : 'Apply the bone segmentation as a removal cut'}
-            className={boneApplied ? '!border-[#3d8bfd] !bg-[#3d8bfd]/25' : ''}
-          >
-            <span className="flex items-center gap-1">
-              <Bone size={11} /> {boneApplied ? 'Bone on' : 'Remove bone'}
-            </span>
-          </Btn>
-        )}
+        <Btn
+          onClick={() => patchCfg({ panel: !cfg.panel })}
+          pressed={cfg.panel}
+          ariaLabel="Toggle VRT settings"
+          title="Rendering and bone-removal settings"
+          className={cfg.panel ? '!border-[#3d8bfd] !bg-[#3d8bfd]/25' : ''}
+        >
+          <SlidersHorizontal size={12} />
+        </Btn>
       </div>
       <div className="relative min-h-0 flex-1 bg-[#0b0d10] p-[1px]">
-        <div ref={hostRef} style={{ backgroundColor: cfg.background }} className="relative min-h-0 min-w-0 overflow-hidden outline outline-1 -outline-offset-1 outline-[#3d8bfd]/60">
+        <div ref={hostRef} style={{ backgroundColor: cfg.background }} className="relative h-full w-full min-h-0 min-w-0 overflow-hidden outline outline-1 -outline-offset-1 outline-[#3d8bfd]/60">
           <canvas
             ref={canvasRef}
             data-vrt-canvas
-            className={`block h-full w-full touch-none ${tool === 'scissor' ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'}`}
+            className={`block h-full w-full touch-none ${tool === 'scissor' || tool === 'bone-brush' ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'}`}
           />
           <canvas ref={overlayRef} className="pointer-events-none absolute inset-0 h-full w-full" />
           {ready && (
@@ -485,9 +685,10 @@ export default function VrtPane() {
               <div className="absolute left-1.5 top-1.5">
                 {mode === 'mip' ? 'MIP' : `VRT: ${presetName}`} · {ortho ? 'parallel' : 'perspective'}
               </div>
-              {boneOn && <div data-bone-overlay>Bone removed</div>}
+              {boneOn && <div data-bone-overlay className="absolute left-1.5 top-5">Bone removed</div>}
+              {boneForSeries?.running && <div className="absolute right-1.5 top-1.5 rounded-sm bg-black/70 px-1.5 py-1" data-bone-progress>{applyAfterSegmentation.current ? 'Removing bone' : 'Segmenting bone'}… {Math.round(boneForSeries.progress * 100)} %</div>}
               <div className="absolute bottom-1.5 left-1.5" style={{ opacity: 0.75 }}>
-                {tool === 'scissor' ? 'draw a region · right-drag = rotate' : 'drag = rotate · wheel = zoom · dbl = maximise / restore'}
+                {tool === 'scissor' ? 'draw a region · right-drag = rotate' : tool === 'bone-brush' ? 'drag over the 3D surface to fine-tune the bone mask' : 'drag = rotate · wheel = zoom'}
               </div>
               {vol && <div className="absolute bottom-1.5 right-1.5 text-right">{vol.cols}×{vol.rows}×{vol.depth}</div>}
             </div>
@@ -500,13 +701,61 @@ export default function VrtPane() {
           )}
         </div>
       </div>
-      {scissorCuts > 0 && (
+      {cuts > 0 && (
         <div className="flex shrink-0 items-center gap-1.5 border-t border-black bg-[#2a2f37] px-2 py-0.5 text-[10.5px] text-gray-300">
           <Undo2 size={11} />
           <Btn onClick={undo} ariaLabel="Undo cut" className="!py-0 !text-[10.5px]">Undo</Btn>
-          <span data-vrt-cuts={scissorCuts}>{scissorCuts} cut{scissorCuts > 1 ? 's' : ''}</span>
+          {scissorCuts > 0 && <span data-vrt-cuts={scissorCuts}>{scissorCuts} cut{scissorCuts > 1 ? 's' : ''}</span>}
           <Btn onClick={resetCuts} ariaLabel="Reset cuts" className="!py-0 !text-[10.5px]">Reset</Btn>
         </div>
+      )}
+      </div>
+      {cfg.panel && ready && vol && (
+        <VrtPanel
+          vol={vol}
+          cfg={cfg}
+          patch={patchCfg}
+          presetId={presetId}
+          edited={edited}
+          onPreset={(id) => choosePreset(id, vol)}
+          points={points}
+          onPoints={updatePoints}
+          onResetCurve={() => choosePreset(presetId, vol)}
+          domain={domain}
+          win={win}
+          onWin={setWin}
+          onResetWin={() => setWin({ wl: (domain.lo + domain.hi) / 2, ww: domain.hi - domain.lo })}
+          mipWin={mipWin}
+          onMipWin={setMipWin}
+          hist={hist}
+          onResetAll={resetAll}
+          bone={{
+            supported: isCT,
+            on: boneOn,
+            running: boneForSeries?.running ?? false,
+            progress: boneForSeries?.progress ?? 0,
+            hasMask: !!boneMask,
+            info: boneForSeries?.info ?? null,
+            autoT,
+            maxT: maxBoneThreshold,
+            params: boneParams,
+            brushMode: cfg.boneBrushMode,
+            brushSize: cfg.boneBrushSize,
+            brushActive: tool === 'bone-brush',
+          }}
+          onBoneToggle={() => (boneOn ? removeBone() : applyBone())}
+          onRunBone={handleRunBone}
+          onBrushToggle={() => setTool((current) => (current === 'bone-brush' ? 'rotate' : 'bone-brush'))}
+          onBrushMode={(mode) => {
+            setBoneBrush(mode);
+            patchCfg({ boneBrushMode: mode });
+          }}
+          onBrushSize={(size) => {
+            setBoneBrushSize(size);
+            patchCfg({ boneBrushSize: size });
+          }}
+          onClose={() => patchCfg({ panel: false })}
+        />
       )}
     </div>
   );

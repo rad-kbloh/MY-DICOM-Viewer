@@ -17,6 +17,7 @@ import { segmentBone, brushMask, BONE_LOW_HU } from '../viewer/boneSegment';
 import type { SmartBoneInfo, SmartBoneParams } from '../viewer/boneSegment';
 import { SMART_BONE_DEFAULTS } from '../viewer/boneSegment';
 import type { Cursor, Plane, SlabMode, Volume } from '../viewer/volume';
+import type { CurvedMprPoint } from '../viewer/curvedMpr';
 import { autoWindow, fullWindow, nuclearWindow } from '../viewer/render';
 import { WL_PRESETS } from '../viewer/presets';
 import { cross, dot, norm3 } from '../viewer/math';
@@ -70,6 +71,10 @@ export interface MprState {
   frames: Frames;
   /** crosshair lines carry rotation handles and can be dragged to tilt the other planes */
   obliqueMode: boolean;
+  /** axial control points for the curved MPR reformat */
+  curvedPath: CurvedMprPoint[];
+  /** while active, left-clicking the axial pane adds a path point */
+  curvedDrawing: boolean;
 }
 
 /** VRT workspace (3D volume rendering), parallel to MprState */
@@ -78,6 +83,19 @@ export interface VrtState {
   status: 'loading' | 'ready';
   progress: number;
   volume: Volume | null;
+}
+
+export interface BoneState {
+  seriesUid: string | null;
+  mask: Uint8Array | null;
+  grid: { nx: number; ny: number; nz: number; stx: number; sty: number; stz: number } | null;
+  info: SmartBoneInfo | null;
+  params: SmartBoneParams;
+  brush: 'add' | 'subtract';
+  brushSize: number;
+  dirty: boolean;
+  running: boolean;
+  progress: number;
 }
 
 export interface Settings {
@@ -93,6 +111,7 @@ export interface Settings {
 }
 
 export const MPR_IDS = ['m-axial', 'm-coronal', 'm-sagittal'] as const;
+export const CURVED_MPR_ID = 'm-curved';
 export const MPR_PLANES: Record<string, Plane> = { 'm-axial': 'axial', 'm-coronal': 'coronal', 'm-sagittal': 'sagittal' };
 export const PLANE_COLORS: Record<Plane, string> = { axial: '#4aa8ff', coronal: '#4cd964', sagittal: '#ff9f1a' };
 
@@ -171,16 +190,8 @@ interface Store {
   sync: { scroll: 'off' | 'position' | 'index'; wl: boolean; view: boolean };
   mpr: MprState | null;
   vrt: VrtState | null;
-  /** smart bone segmentation shared between the MPR panes (editing) and the VRT pane (applying) */
-  bone: {
-    mask: Uint8Array | null;
-    grid: { nx: number; ny: number; nz: number; stx: number; sty: number; stz: number } | null;
-    info: SmartBoneInfo | null;
-    params: SmartBoneParams;
-    brush: 'add' | 'subtract';
-    brushSize: number;
-    dirty: boolean;
-  } | null;
+  /** shared bone mask: segmentation/removal settings live in VRT; MPR can make optional fine edits */
+  bone: BoneState | null;
   ui: {
     panel: boolean;
     dialog: DialogId;
@@ -254,13 +265,19 @@ interface Store {
   moveMprPlane: (id: string, steps: number) => void;
   setCursor: (c: Cursor) => void;
   setSlab: (patch: Partial<{ n: number; mode: SlabMode }>) => void;
+  setCurvedDrawing: (on: boolean) => void;
+  addCurvedMprPoint: (point: CurvedMprPoint) => void;
+  removeCurvedMprPoint: () => void;
+  clearCurvedMprPath: () => void;
   // smart bone segmentation
-  runBone: () => Promise<void>;
+  runBone: (params?: SmartBoneParams) => Promise<void>;
   setBoneParams: (patch: Partial<SmartBoneParams>) => void;
   setBoneBrush: (mode: 'add' | 'subtract') => void;
   setBoneBrushSize: (mm: number) => void;
   /** paint a sphere at a volume coordinate into the bone mask (brush ROI) */
   brushAt: (voxel: { i: number; j: number; k: number }, radiusMm: number, mode: 'add' | 'subtract') => void;
+  /** paint a continuous stroke in one mask update */
+  brushStroke: (points: Array<{ i: number; j: number; k: number }>, radiusMm: number, mode: 'add' | 'subtract') => void;
   /** re-run the VRT bone cut after the mask changes */
   applyBoneToVrt: () => void;
 }
@@ -280,6 +297,20 @@ const stubInfo = (p: SmartBoneParams): SmartBoneInfo => ({
   step: 1,
   rimHU: 0,
   ms: 0,
+});
+
+let boneRunToken = 0;
+const newBoneState = (params: SmartBoneParams = { ...SMART_BONE_DEFAULTS }): BoneState => ({
+  seriesUid: null,
+  mask: null,
+  grid: null,
+  info: null,
+  params: { ...params },
+  brush: 'add',
+  brushSize: 4,
+  dirty: false,
+  running: false,
+  progress: 0,
 });
 
 export const useStore = create<Store>()((set, get) => ({
@@ -785,6 +816,8 @@ export const useStore = create<Store>()((set, get) => ({
         restoreTool: false,
         frames: nativeFrames(1),
         obliqueMode: false,
+        curvedPath: [],
+        curvedDrawing: false,
       },
       maximized: null,
       cine: { ...s.cine, playing: false },
@@ -805,7 +838,6 @@ export const useStore = create<Store>()((set, get) => ({
         prevLeft: st.tools.left,
         tools: { ...st.tools, left: 'crosshair' },
       }));
-      if (vol.unit === 'HU') void get().runBone();
     } catch (e) {
       set({ mpr: null });
       get().toast(`MPR failed: ${(e as Error).message}`, 'error');
@@ -823,8 +855,8 @@ export const useStore = create<Store>()((set, get) => ({
     })),
 
   // ── VRT module ────────────────────────────────────────────────────────────────────────
-  // Opens the VRT module: a volume-rendered 3D view in its own viewport. It applies the
-  // shared bone mask as a removal cut when available.
+  // Opens the VRT module: a volume-rendered 3D view in its own viewport. Bone segmentation
+  // is launched explicitly from the VRT settings panel (not automatically on entry).
   enterVrt: async () => {
     const s = get();
     if (s.vrt) return; // already open
@@ -849,7 +881,6 @@ export const useStore = create<Store>()((set, get) => ({
         vrt: { ...st.vrt!, status: 'ready', progress: 1, volume: vol },
         activeId: 'vrt',
       }));
-      if (vol.unit === 'HU') void get().runBone();
     } catch (e) {
       set({ vrt: null });
       get().toast(`VRT failed: ${(e as Error).message}`, 'error');
@@ -890,15 +921,26 @@ export const useStore = create<Store>()((set, get) => ({
     }),
 
   // ──────────────────────────────────────────────────────────────────────────────
-  // Smart bone segmentation
+  // Smart bone segmentation (launched from the VRT module)
   // ──────────────────────────────────────────────────────────────────────────────
-  runBone: async () => {
+  runBone: async (overrides) => {
     const s = get();
     const vol = s.vrt?.volume ?? s.mpr?.volume ?? null;
     if (!vol || vol.unit !== 'HU') return;
-    set((st) => ({ bone: st.bone ? { ...st.bone, mask: null, info: null } : st.bone }));
+    const seriesUid = s.vrt?.seriesUid ?? s.mpr?.seriesUid ?? vol.seriesUid;
+    const previous = s.bone?.seriesUid === seriesUid ? s.bone : newBoneState();
+    const params = { ...previous.params, ...overrides };
+    const token = ++boneRunToken;
+
+    set((st) => {
+      const current = st.bone ?? newBoneState(params);
+      const b = current.seriesUid === seriesUid
+        ? current
+        : { ...newBoneState(params), brush: current.brush, brushSize: current.brushSize };
+      return { bone: { ...b, seriesUid, params, running: true, progress: 0 } };
+    });
+
     try {
-      const params = s.bone?.params ?? { ...SMART_BONE_DEFAULTS };
       const res = await segmentBone(
         {
           data: vol.data,
@@ -913,55 +955,85 @@ export const useStore = create<Store>()((set, get) => ({
           zSign: vol.zSign,
         },
         params,
-        { onProgress: (p) => set((st) => (st.bone ? { bone: { ...st.bone, info: { ...(st.bone.info ?? stubInfo(params)), ms: 0, boneVoxels: Math.round(p * (st.bone?.info?.boneVoxels ?? 0)) } } } : st)) }
+        {
+          isCancelled: () => token !== boneRunToken,
+          onProgress: (progress) =>
+            set((st) => {
+              if (token !== boneRunToken || !st.bone) return st;
+              return { bone: { ...st.bone, progress } };
+            }),
+        }
       );
-      set((st) => ({ bone: { mask: res.mask, grid: res.grid, info: res.info, params: st.bone?.params ?? params, brush: st.bone?.brush ?? 'add', brushSize: st.bone?.brushSize ?? 4, dirty: true } }));
+      if (token !== boneRunToken) return;
+      set((st) => {
+        const b = st.bone ?? newBoneState(params);
+        return { bone: { ...b, seriesUid, mask: res.mask, grid: res.grid, info: res.info, params, running: false, progress: 1, dirty: true } };
+      });
       get().applyBoneToVrt();
       get().toast(`Bone segmentation: ${res.info.boneParts} part${res.info.boneParts !== 1 ? 's' : ''}, ${res.info.percent.toFixed(1)} %`, 'success');
     } catch (e) {
-      if ((e as Error).name === 'AbortError') return;
+      if (token !== boneRunToken || (e as Error).name === 'AbortError') return;
+      set((st) => (st.bone ? { bone: { ...st.bone, running: false, progress: 0 } } : st));
       get().toast(`Bone segmentation failed: ${(e as Error).message}`, 'error');
     }
   },
 
   setBoneParams: (patch) =>
-    set((s) => (s.bone ? { bone: { ...s.bone, params: { ...s.bone.params, ...patch }, dirty: true } } : s)),
+    set((s) => {
+      const b = s.bone ?? newBoneState();
+      return { bone: { ...b, params: { ...b.params, ...patch } } };
+    }),
 
-  setBoneBrush: (mode) => set((s) => (s.bone ? { bone: { ...s.bone, brush: mode } } : s)),
+  setBoneBrush: (mode) =>
+    set((s) => {
+      const b = s.bone ?? newBoneState();
+      return { bone: { ...b, brush: mode } };
+    }),
 
-  setBoneBrushSize: (mm) => set((s) => (s.bone ? { bone: { ...s.bone, brushSize: mm } } : s)),
+  setBoneBrushSize: (mm) =>
+    set((s) => {
+      const b = s.bone ?? newBoneState();
+      return { bone: { ...b, brushSize: mm } };
+    }),
 
-  brushAt: (voxel, radiusMm, mode) =>
+  brushAt: (voxel, radiusMm, mode) => get().brushStroke([voxel], radiusMm, mode),
+
+  brushStroke: (points, radiusMm, mode) =>
     set((s) => {
       const b = s.bone;
       const vol = s.vrt?.volume ?? s.mpr?.volume ?? null;
-      if (!b?.mask || !b.grid || !vol) return s;
-      // copy so the mutated mask is a fresh reference (the MPR panes re-render from it)
+      if (!b?.mask || !b.grid || !vol || (b.seriesUid && b.seriesUid !== vol.seriesUid) || points.length === 0) return s;
+
+      // Resample the drag in physical space so a fast pointer movement still paints a
+      // continuous stroke. Clone the large mask only once for the whole gesture.
+      const spacing = Math.max(0.25, Math.min(radiusMm * 0.5, 2));
+      const centers: Array<{ i: number; j: number; k: number }> = [points[0]];
+      for (let p = 1; p < points.length; p++) {
+        const a = points[p - 1];
+        const z = points[p];
+        const distance = Math.hypot((z.i - a.i) * vol.sx, (z.j - a.j) * vol.sy, (z.k - a.k) * vol.sz);
+        const steps = Math.max(1, Math.ceil(distance / spacing));
+        for (let n = 1; n <= steps; n++) {
+          const t = n / steps;
+          centers.push({ i: a.i + (z.i - a.i) * t, j: a.j + (z.j - a.j) * t, k: a.k + (z.k - a.k) * t });
+        }
+      }
+
       const mask = b.mask.slice();
-      brushMask(
-        { data: vol.data, cols: vol.cols, rows: vol.rows, depth: vol.depth, sx: vol.sx, sy: vol.sy, sz: vol.sz, min: vol.min, max: vol.max, zSign: vol.zSign },
-        mask,
-        b.grid,
-        voxel,
-        radiusMm,
-        mode
-      );
-      const prev = b.info;
-      const count = mask.reduce((a, v) => a + v, 0);
+      const boneVol = { data: vol.data, cols: vol.cols, rows: vol.rows, depth: vol.depth, sx: vol.sx, sy: vol.sy, sz: vol.sz, min: vol.min, max: vol.max, zSign: vol.zSign };
+      let changed = 0;
+      for (const center of centers) changed += brushMask(boneVol, mask, b.grid, center, radiusMm, mode).changed;
+      if (changed === 0) return s;
+
       const N = vol.cols * vol.rows * vol.depth;
-      return {
-        bone: {
-          ...b,
-          mask,
-          info: { ...(prev ?? stubInfo(b.params)), boneVoxels: count, percent: (100 * count) / N },
-          dirty: true,
-        },
-      };
+      const oldCount = b.info?.boneVoxels ?? b.mask.reduce((sum, value) => sum + value, 0);
+      const count = Math.max(0, Math.min(N, oldCount + (mode === 'add' ? changed : -changed)));
+      const info = { ...(b.info ?? stubInfo(b.params)), boneVoxels: count, percent: (100 * count) / N };
+      return { bone: { ...b, mask, info, dirty: true } };
     }),
 
   applyBoneToVrt: () => {
-    // the VRT pane subscribes to bone.dirty and applies the mask itself; this hook
-    // exists so the toolbar can force a re-apply after parameter changes
+    // VrtPane observes the fresh mask reference and updates the one named removal cut.
     set((s) => (s.bone ? { bone: { ...s.bone, dirty: true } } : s));
   },
 
@@ -1003,6 +1075,18 @@ export const useStore = create<Store>()((set, get) => ({
 
   setCursor: (c) => set((s) => (s.mpr ? { mpr: { ...s.mpr, cursor: c } } : s)),
   setSlab: (patch) => set((s) => (s.mpr ? { mpr: { ...s.mpr, slab: { ...s.mpr.slab, ...patch } } } : s)),
+  setCurvedDrawing: (on) => set((s) => (s.mpr ? { mpr: { ...s.mpr, curvedDrawing: on } } : s)),
+  addCurvedMprPoint: (point) =>
+    set((s) => {
+      const m = s.mpr;
+      if (!m?.volume) return s;
+      const p = { i: Math.max(0, Math.min(m.volume.cols - 1, point.i)), j: Math.max(0, Math.min(m.volume.rows - 1, point.j)) };
+      const last = m.curvedPath[m.curvedPath.length - 1];
+      if (last && Math.hypot((p.i - last.i) * m.volume.sx, (p.j - last.j) * m.volume.sy) < 0.75) return s;
+      return { mpr: { ...m, curvedPath: [...m.curvedPath, p] } };
+    }),
+  removeCurvedMprPoint: () => set((s) => (s.mpr ? { mpr: { ...s.mpr, curvedPath: s.mpr.curvedPath.slice(0, -1) } } : s)),
+  clearCurvedMprPath: () => set((s) => (s.mpr ? { mpr: { ...s.mpr, curvedPath: [], curvedDrawing: false } } : s)),
 }));
 
 export function activeSeries(): Series | null {

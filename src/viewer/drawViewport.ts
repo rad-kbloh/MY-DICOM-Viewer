@@ -50,6 +50,8 @@ export interface DrawParams {
   boneOverlay: HTMLCanvasElement | null;
   /** colour used for the bone overlay */
   boneColor: string;
+  /** user-defined curved-MPR centreline, drawn in axial image coordinates */
+  curvePath: { points: [number, number][]; color: string } | null;
 }
 
 const TEXT = '#f4eab4';
@@ -164,6 +166,35 @@ function drawLine(ctx: CanvasRenderingContext2D, m: Mat, l: RefLine) {
   }
 }
 
+function drawCurvePath(ctx: CanvasRenderingContext2D, m: Mat, path: { points: [number, number][]; color: string }) {
+  if (!path.points.length) return;
+  const pts = path.points.map(([x, y]) => apply(m, x, y));
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  if (pts.length > 1) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    ctx.strokeStyle = path.color;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
+  pts.forEach((p, i) => {
+    ctx.beginPath();
+    ctx.arc(p[0], p[1], i === 0 || i === pts.length - 1 ? 4.5 : 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = path.color;
+    ctx.fill();
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+    ctx.stroke();
+  });
+  ctx.restore();
+}
+
 export function drawViewport(ctx: CanvasRenderingContext2D, p: DrawParams): { ruler: { top: number; height: number } | null; petBox: import('./petScale').ScaleBox | null } {
   const { w, h, dpr } = p;
   let ruler: { top: number; height: number } | null = null;
@@ -196,6 +227,7 @@ export function drawViewport(ctx: CanvasRenderingContext2D, p: DrawParams): { ru
     }
 
     for (const l of p.lines) drawLine(ctx, m, l);
+    if (p.curvePath) drawCurvePath(ctx, m, p.curvePath);
     if (p.showAnns && p.anns.length) drawAnnotations(ctx, p.anns, m, p.mc, p.selectedId, fs, { w, h });
 
     if (p.magnifier) {
