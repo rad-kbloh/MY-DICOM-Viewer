@@ -240,9 +240,13 @@ interface Store {
   toast: (text: string, kind?: 'info' | 'error' | 'success') => void;
   setBusy: (b: { text: string; progress: number } | null) => void;
   setTextDialog: (t: { key: string; x: number; y: number } | null) => void;
-  // MPR / VRT (merged into a single 4-viewport workspace)
-  enterMprVrt: () => Promise<void>;
-  exitMprVrt: () => void;
+  // MPR and VRT are two separate modules, each with its own viewport.
+  // They share the same volume and the bone mask (MPR segments/paints, VRT applies).
+  enterMpr: () => Promise<void>;
+  enterVrt: () => Promise<void>;
+  exitMpr: () => void;
+  exitVrt: () => void;
+  exitMprVrt: () => void; // exit whichever is open
   setMprCrosshair: (on: boolean) => void;
   setMprOblique: (on: boolean) => void;
   setMprFrames: (frames: Frames) => void;
@@ -757,19 +761,17 @@ export const useStore = create<Store>()((set, get) => ({
   setTextDialog: (t) => set((s) => ({ ui: { ...s.ui, textDialog: t } })),
 
   // ──────────────────────────────────────────────────────────────────────────────
-  // Merged MPR/VRT workspace: one volume, four viewports (3 MPR + 1 VRT).
-  // The MPR panes drive the cursor / slab / oblique planes and let the user paint
-  // the bone mask; the VRT pane renders the volume and applies the mask as a cut.
-  // ──────────────────────────────────────────────────────────────────────────────
-  enterMprVrt: async () => {
+  // ── MPR module ────────────────────────────────────────────────────────────────────────
+  // Opens the MPR module: three orthogonal planes (axial / coronal / sagittal) in its own
+  // viewport. The bone mask is segmented here and can be painted with the brush.
+  enterMpr: async () => {
     const s = get();
-    if (s.mpr && s.vrt) return; // already open
-    // leaving the other mode first so the volume cache and viewports are clean
-    if (s.mpr) get().exitMprVrt();
+    if (s.mpr) return; // already open
+    if (s.vrt) get().exitVrt(); // leaving VRT first so the viewports are clean
     let vp = s.viewports[s.activeId];
     if (!vp?.seriesUid) vp = s.gridIds.map((id) => s.viewports[id]).find((v) => v.seriesUid) as VP;
     const series = findSeries(s.studies, vp?.seriesUid ?? null);
-    if (!series) return get().toast('Load a series first to use MPR / VRT', 'error');
+    if (!series) return get().toast('Load a series first to use MPR', 'error');
     const seriesUid = series.uid;
     set({
       mpr: {
@@ -784,49 +786,90 @@ export const useStore = create<Store>()((set, get) => ({
         frames: nativeFrames(1),
         obliqueMode: false,
       },
-      vrt: { seriesUid, status: 'loading', progress: 0, volume: null },
-      bone: null,
       maximized: null,
       cine: { ...s.cine, playing: false },
     });
     try {
       const vol = await getVolume(series, (p) => {
         const m = get().mpr;
-        const v = get().vrt;
         if (m && m.status === 'loading') set({ mpr: { ...m, progress: p } });
-        if (v && v.status === 'loading') set({ vrt: { ...v, progress: p } });
       });
-      if (!get().mpr || !get().vrt) return; // cancelled
+      if (!get().mpr) return; // cancelled
       const cursor = { i: Math.floor(vol.cols / 2), j: Math.floor(vol.rows / 2), k: Math.floor(vol.depth / 2) };
       const viewports = { ...get().viewports };
       for (const id of MPR_IDS) viewports[id] = newVP(id, MPR_PLANES[id]);
       set((st) => ({
         viewports,
         mpr: { ...st.mpr!, status: 'ready', volume: vol, cursor, frames: nativeFrames(vol.zSign), obliqueMode: false },
-        vrt: { ...st.vrt!, status: 'ready', progress: 1, volume: vol },
         activeId: 'm-axial',
         prevLeft: st.tools.left,
         tools: { ...st.tools, left: 'crosshair' },
       }));
-      // auto-run bone segmentation on a CT so the VRT pane has the cut ready
       if (vol.unit === 'HU') void get().runBone();
     } catch (e) {
-      set({ mpr: null, vrt: null });
-      get().toast(`MPR / VRT failed: ${(e as Error).message}`, 'error');
+      set({ mpr: null });
+      get().toast(`MPR failed: ${(e as Error).message}`, 'error');
     }
   },
 
-  exitMprVrt: () =>
+  exitMpr: () =>
     set((s) => ({
       mpr: null,
-      vrt: null,
-      bone: null,
       maximized: null,
       activeId: s.gridIds[0],
       tools: { ...s.tools, left: s.prevLeft ?? (s.tools.left === 'crosshair' ? 'wl' : s.tools.left) },
       prevLeft: null,
       cine: { ...s.cine, playing: false },
     })),
+
+  // ── VRT module ────────────────────────────────────────────────────────────────────────
+  // Opens the VRT module: a volume-rendered 3D view in its own viewport. It applies the
+  // shared bone mask as a removal cut when available.
+  enterVrt: async () => {
+    const s = get();
+    if (s.vrt) return; // already open
+    if (s.mpr) get().exitMpr(); // leaving MPR first so the viewports are clean
+    let vp = s.viewports[s.activeId];
+    if (!vp?.seriesUid) vp = s.gridIds.map((id) => s.viewports[id]).find((v) => v.seriesUid) as VP;
+    const series = findSeries(s.studies, vp?.seriesUid ?? null);
+    if (!series) return get().toast('Load a series first to use VRT', 'error');
+    const seriesUid = series.uid;
+    set({
+      vrt: { seriesUid, status: 'loading', progress: 0, volume: null },
+      maximized: null,
+      cine: { ...s.cine, playing: false },
+    });
+    try {
+      const vol = await getVolume(series, (p) => {
+        const v = get().vrt;
+        if (v && v.status === 'loading') set({ vrt: { ...v, progress: p } });
+      });
+      if (!get().vrt) return; // cancelled
+      set((st) => ({
+        vrt: { ...st.vrt!, status: 'ready', progress: 1, volume: vol },
+        activeId: 'vrt',
+      }));
+      if (vol.unit === 'HU') void get().runBone();
+    } catch (e) {
+      set({ vrt: null });
+      get().toast(`VRT failed: ${(e as Error).message}`, 'error');
+    }
+  },
+
+  exitVrt: () =>
+    set((s) => ({
+      vrt: null,
+      maximized: null,
+      activeId: s.gridIds[0],
+      cine: { ...s.cine, playing: false },
+    })),
+
+  // Exit whichever module is open (MPR, VRT, or both).
+  exitMprVrt: () => {
+    const s = get();
+    if (s.mpr) return get().exitMpr();
+    if (s.vrt) return get().exitVrt();
+  },
 
   setMprCrosshair: (on) =>
     set((s) => {

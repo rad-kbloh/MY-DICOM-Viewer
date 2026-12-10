@@ -86,13 +86,14 @@ export interface SmartBoneParams {
    */
   vessel: number;
   /**
-   * Seal radius (mm): a morphological closing (dilate then erode, unconstrained by the HU
-   * band) before hole-filling. Real cortex is not a sealed shell — foramina, vascular
-   * channels and air pockets punch through it and sit BELOW the band, so a band-constrained
-   * dilation cannot bridge them and the border flood leaks into the marrow, marking it
-   * "outside". The closing bridges gaps smaller than this radius regardless of their HU
-   * (the erode restores the boundary, so soft tissue is not eaten), making the marrow
-   * truly enclosed so the hole-fill captures it.
+   * Seal radius (mm): a morphological closing (dilate then erode) before hole-filling. Real
+   * cortex is not a sealed shell — foramina, vascular channels and air pockets punch through
+   * it and sit BELOW the band, so a band-constrained dilation cannot bridge them and the
+   * border flood leaks into the marrow, marking it "outside". The closing bridges gaps
+   * smaller than this radius regardless of their HU (the erode restores the boundary, so
+   * soft tissue is not eaten), and also fills the marrow cavity of a tubular bone, which is
+   * open at the ends. The dilate never grows into bright (≥ threshold) voxels, so a contrast
+   * vessel next to the bone is not swallowed. Larger values fill bigger cavities.
    */
   seal: number;
 }
@@ -105,7 +106,7 @@ export const SMART_BONE_DEFAULTS: SmartBoneParams = {
   bridge: 1.5,
   close: 1,
   vessel: 2,
-  seal: 2,
+  seal: 6,
 };
 
 export const BONE_LOW_HU = 100;
@@ -220,7 +221,7 @@ export function autoBandLow(vol: BoneVolume): number {
 
 type Axes = [number, number, number];
 
-function erodeStep(nx: number, ny: number, nz: number, axis: number, src: Uint8Array, dst: Uint8Array) {
+function erodeStep(nx: number, ny: number, nz: number, axis: number, src: Uint8Array, dst: Uint8Array, borderZero = false) {
   const nxy = nx * ny;
   let idx = 0;
   for (let k = 0; k < nz; k++) {
@@ -231,13 +232,13 @@ function erodeStep(nx: number, ny: number, nz: number, axis: number, src: Uint8A
           continue;
         }
         let keep = 1;
-        // a missing neighbour (volume border) counts as set, so structures leaving the
-        // volume are not eaten
+        // a missing neighbour: when borderZero, it counts as background (eroded); otherwise
+        // it counts as set, so structures leaving the volume are not eaten.
         if (axis === 0) {
-          if ((i > 0 && src[idx - 1] === 0) || (i < nx - 1 && src[idx + 1] === 0)) keep = 0;
+          if ((i > 0 ? src[idx - 1] === 0 : borderZero) || (i < nx - 1 ? src[idx + 1] === 0 : borderZero)) keep = 0;
         } else if (axis === 1) {
-          if ((j > 0 && src[idx - nx] === 0) || (j < ny - 1 && src[idx + nx] === 0)) keep = 0;
-        } else if ((k > 0 && src[idx - nxy] === 0) || (k < nz - 1 && src[idx + nxy] === 0)) keep = 0;
+          if ((j > 0 ? src[idx - nx] === 0 : borderZero) || (j < ny - 1 ? src[idx + nx] === 0 : borderZero)) keep = 0;
+        } else if ((k > 0 ? src[idx - nxy] === 0 : borderZero) || (k < nz - 1 ? src[idx + nxy] === 0 : borderZero)) keep = 0;
         dst[idx] = keep;
       }
     }
@@ -269,13 +270,13 @@ function dilateStep(nx: number, ny: number, nz: number, axis: number, src: Uint8
 }
 
 /** Repeated one-voxel passes along each axis; the result always ends up in `a`, `b` is scratch. */
-function morph(op: 'erode' | 'dilate', dims: [number, number, number], a: Uint8Array, b: Uint8Array, steps: Axes, allow?: Uint8Array) {
+function morph(op: 'erode' | 'dilate', dims: [number, number, number], a: Uint8Array, b: Uint8Array, steps: Axes, allow?: Uint8Array, borderZero = false) {
   const [nx, ny, nz] = dims;
   let src = a;
   let dst = b;
   for (let axis = 0; axis < 3; axis++) {
     for (let s = 0; s < steps[axis]; s++) {
-      if (op === 'erode') erodeStep(nx, ny, nz, axis, src, dst);
+      if (op === 'erode') erodeStep(nx, ny, nz, axis, src, dst, borderZero);
       else dilateStep(nx, ny, nz, axis, src, dst, allow);
       const t = src;
       src = dst;
@@ -283,6 +284,47 @@ function morph(op: 'erode' | 'dilate', dims: [number, number, number], a: Uint8A
     }
   }
   if (src !== a) a.set(src);
+}
+
+// ------------------------------------------------------------------------------------------------
+// distance transform
+// ------------------------------------------------------------------------------------------------
+
+/**
+ * Exact 6-connected distance transform of a byte mask: for every voxel, the distance to
+ * the nearest non-mask (background) voxel. Background voxels get 0. Computed with a
+ * multi-source BFS from every background voxel. Used to find the "core" of a structure
+ * (voxels far enough inside to be certainly thick) without the patchiness that repeated
+ * erosion produces on curved, thin shells.
+ */
+function distTransform(mask: Uint8Array, dims: [number, number, number]): Int32Array {
+  const [nx, ny, nz] = dims;
+  const n = mask.length;
+  const nxy = nx * ny;
+  const dt = new Int32Array(n).fill(-1);
+  const q = new Int32Array(n);
+  let qh = 0;
+  let qt = 0;
+  for (let i = 0; i < n; i++) {
+    if (!mask[i]) {
+      dt[i] = 0;
+      q[qt++] = i;
+    }
+  }
+  while (qh < qt) {
+    const p = q[qh++];
+    const i = p % nx;
+    const t = (p - i) / nx;
+    const j = t % ny;
+    const k = (t - j) / ny;
+    if (i > 0) { const n0 = p - 1; if (dt[n0] === -1) { dt[n0] = dt[p] + 1; q[qt++] = n0; } }
+    if (i < nx - 1) { const n0 = p + 1; if (dt[n0] === -1) { dt[n0] = dt[p] + 1; q[qt++] = n0; } }
+    if (j > 0) { const n0 = p - nx; if (dt[n0] === -1) { dt[n0] = dt[p] + 1; q[qt++] = n0; } }
+    if (j < ny - 1) { const n0 = p + nx; if (dt[n0] === -1) { dt[n0] = dt[p] + 1; q[qt++] = n0; } }
+    if (k > 0) { const n0 = p - nxy; if (dt[n0] === -1) { dt[n0] = dt[p] + 1; q[qt++] = n0; } }
+    if (k < nz - 1) { const n0 = p + nxy; if (dt[n0] === -1) { dt[n0] = dt[p] + 1; q[qt++] = n0; } }
+  }
+  return dt;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -320,7 +362,6 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
   const ax = vol.sx * stx;
   const ay = vol.sy * sty;
   const az = vol.sz * stz;
-  const vox = Math.max(ax * ay * az, 1e-9);
   const dims: [number, number, number] = [nx, ny, nz];
 
   // ---- sample the grid once
@@ -350,8 +391,41 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
   }
   await phase(0.12);
 
-  const minVox = Math.max(1, Math.ceil(params.minSize / vox));
-  let smallKept = 0;
+  // ---- reject thin bright structures (contrast vessels) via a distance-transform prune
+  // Contrast-filled vessels are bright (≥ threshold) like cortical bone, so they seed — but
+  // they are thin tubes, even when they touch the bone. An opening (erode-then-dilate) would
+  // remove them but erodes the bone shell and, on curved or thin cortex, fails to dilate it
+  // back, breaking the ring so the marrow flood leaks out. Instead, compute the exact
+  // distance transform of the seed: a voxel is a "core" if it lies ≥ vessel-radius inside the
+  // structure (certainly thick). Keep only seed voxels within vessel-radius of a core — a
+  // thin vessel has no core and is dropped whole, while thick bone (which has a core) is
+  // kept exactly as it was.
+  const vVox: Axes = [
+    Math.min(6, Math.round(params.vessel / ax)),
+    Math.min(6, Math.round(params.vessel / ay)),
+    Math.min(6, Math.round(params.vessel / az)),
+  ];
+  let smallKept = 0; // thin bright structures rejected (contrast vessels)
+  if (vVox[0] + vVox[1] + vVox[2] > 0) {
+    const dt = distTransform(seed, dims);
+    const r = Math.max(vVox[0], vVox[1], vVox[2]);
+    const core = new Uint8Array(nn);
+    for (let i = 0; i < nn; i++) if (dt[i] >= r) core[i] = 1;
+    // Dilate the core by just 1 voxel: this keeps the cortex shell (whose edges sit 1 voxel
+    // from the core) while excluding a thin vessel that touches the bone — the vessel lies
+    // 2+ voxels from the bone's core, so a 1-voxel dilation never reaches it. Dilating by
+    // the full vVox would swallow the touching vessel.
+    const one: Axes = [1, 1, 1];
+    const thick = new Uint8Array(nn);
+    const thickScratch = new Uint8Array(nn);
+    thick.set(core);
+    morph('dilate', dims, thick, thickScratch, one);
+    for (let i = 0; i < nn; i++) {
+      if (seed[i] && !thick[i]) { seed[i] = 0; smallKept++; }
+    }
+  }
+
+  // ---- count connected bone parts
   let boneParts = 0;
   {
     const queue = new Int32Array(Math.max(1, nSeed));
@@ -375,30 +449,7 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
         if (k > 0 && seed[p - nxy] && !seen[p - nxy]) { seen[p - nxy] = 1; queue[qt++] = p - nxy; }
         if (k < nz - 1 && seed[p + nxy] && !seen[p + nxy]) { seen[p + nxy] = 1; queue[qt++] = p + nxy; }
       }
-      if (qt < minVox) {
-        smallKept++;
-        for (let t = 0; t < qt; t++) seed[queue[t]] = 0;
-      } else boneParts++;
-    }
-  }
-  await phase(0.22);
-
-  // ---- 1b. reject thin bright structures (contrast vessels)
-  // Contrast-filled vessels are bright (≥ threshold) like cortical bone, so they seed — but
-  // they are thin tubes. An opening (erode then dilate) of `vessel` mm removes bright
-  // structures thinner than that while leaving thick bone intact. The growth, close and
-  // hole-fill below rebuild the skeleton from this cleaned seed, so rejected vessels never
-  // propagate into the mask.
-  {
-    const vVox: Axes = [
-      Math.min(4, Math.round(params.vessel / ax)),
-      Math.min(4, Math.round(params.vessel / ay)),
-      Math.min(4, Math.round(params.vessel / az)),
-    ];
-    if (vVox[0] + vVox[1] + vVox[2] > 0) {
-      const scratch = new Uint8Array(nn);
-      morph('erode', dims, seed, scratch, vVox);
-      morph('dilate', dims, seed, scratch, vVox);
+      boneParts++;
     }
   }
   await phase(0.24);
@@ -478,6 +529,7 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
         const n = (kk * ny + jj) * nx + ii;
         if (!edgeOn[n]) continue;
         if (seed[n]) continue;
+        if (g[n] >= T) continue; // never grow into a bright non-seed voxel (a rejected vessel)
         const nd = d0 + Math.sqrt((di * ax) ** 2 + (dj * ay) ** 2 + (dk * az) ** 2);
         if (nd > cap || nd >= dist[n]) continue;
         dist[n] = nd;
@@ -503,7 +555,7 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
   ];
   if (closeVox[0] + closeVox[1] + closeVox[2] > 0) {
     morph('dilate', dims, A, B, closeVox, cand);
-    morph('erode', dims, A, B, closeVox);
+    morph('erode', dims, A, B, closeVox, undefined, true); // borderZero: retract at the border
     for (let i = 0; i < nn; i++) if (grow[i]) A[i] = 1; // extensive: never lose what we grew
   }
   await phase(0.62);
@@ -558,20 +610,31 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
   // Real cortex is not a sealed shell: foramina, vascular channels and air pockets punch
   // through it and sit BELOW the band, so a band-constrained dilation cannot bridge them and
   // the border flood leaks into the marrow, marking it "outside". A morphological CLOSING
-  // (dilate then erode, unconstrained by the HU band) bridges gaps smaller than `seal` mm
-  // regardless of their HU: the dilate fills the gap, the erode restores the boundary, so
-  // soft tissue is not eaten but small low-HU holes are sealed. The result is unioned with
-  // the pre-seal mask so no bone is ever lost.
+  // (dilate then erode) bridges gaps smaller than `seal` mm regardless of their HU: the
+  // dilate fills the gap, the erode restores the boundary, so soft tissue is not eaten but
+  // small low-HU holes — and the marrow cavity of a tubular bone — are sealed. The result
+  // is unioned with the pre-seal mask so no bone is ever lost.
+  //
+  // The dilate is constrained to never grow into bright voxels (≥ threshold): a contrast
+  // vessel sitting next to the bone is bright, and an unconstrained closing would swallow
+  // it. Restricting growth to voxels below the threshold lets the closing fill low-HU
+  // cavities (marrow, foramina) while leaving vessels untouched.
+  //
+  // The erode uses borderZero so a missing neighbour at the volume edge counts as
+  // background: without it the dilate reaches the edge and the erode (which would treat a
+  // missing neighbour as "set") cannot retract it, leaking soft tissue at the border.
   {
     const sealVox: Axes = [
-      Math.min(4, Math.round(params.seal / ax)),
-      Math.min(4, Math.round(params.seal / ay)),
-      Math.min(4, Math.round(params.seal / az)),
+      Math.min(12, Math.round(params.seal / ax)),
+      Math.min(12, Math.round(params.seal / ay)),
+      Math.min(12, Math.round(params.seal / az)),
     ];
     if (sealVox[0] + sealVox[1] + sealVox[2] > 0) {
       const pre = A.slice(); // keep all bone intact
-      morph('dilate', dims, A, B, sealVox); // fill gaps (unconstrained)
-      morph('erode', dims, A, B, sealVox); // restore boundary, keep only real bridges
+      const sealAllow = new Uint8Array(nn);
+      for (let i = 0; i < nn; i++) sealAllow[i] = g[i] < T ? 1 : 0; // never grow into bright
+      morph('dilate', dims, A, B, sealVox, sealAllow); // fill gaps, but not into vessels
+      morph('erode', dims, A, B, sealVox, undefined, true); // restore boundary, retract at border
       for (let i = 0; i < nn; i++) if (pre[i]) A[i] = 1; // extensive: never lose bone
     }
   }
@@ -610,8 +673,11 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
       if (k > 0) push(p - nxy);
       if (k < nz - 1) push(p + nxy);
     }
-    // anything not outside and not already bone is an enclosed hole → fill it
-    for (let i = 0; i < nn; i++) if (!outside[i] && !A[i]) A[i] = 1;
+    // anything not outside and not already bone is an enclosed hole → fill it. Only
+    // low-HU voxels are filled: the marrow cavity, foramina and enclosed trabecular bone
+    // are all below the threshold, while a bright structure (a contrast vessel the closing
+    // happened to enclose) must never be removed as bone.
+    for (let i = 0; i < nn; i++) if (!outside[i] && !A[i] && g[i] < T) A[i] = 1;
   }
   await phase(0.86);
 

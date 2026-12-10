@@ -311,7 +311,7 @@ function LayoutPicker({ close }: { close: () => void }) {
 function MouseAssign() {
   const tools = useStore((s) => s.tools);
   const mprActive = useStore((s) => !!s.mpr);
-  const boneReady = useStore((s) => !!(s.mpr && s.vrt && s.bone?.mask));
+  const boneReady = useStore((s) => !!(s.mpr && s.bone?.mask));
   const setTool = useStore((s) => s.setTool);
   const setWheel = useStore((s) => s.setWheel);
   const sel = 'h-[24px] w-[150px] rounded-sm border border-[#4a5260] bg-[#1f2329] px-1 text-[12px] text-gray-200 outline-none focus:border-[#3d8bfd]';
@@ -891,14 +891,14 @@ export default function Toolbar() {
 
       {/* ───────────── 3D · COMPARE ───────────── */}
       <Cluster label="3D · Compare">
-        <TBtn icon={Box} label="MPR/VRT" title="Multiplanar reconstruction + volume rendering in one workspace (M)" active={!!(mpr && vrt)} onClick={() => (mpr && vrt ? st().exitMprVrt() : st().enterMprVrt())} disabled={noImage && !mpr} />
+        <TBtn icon={Box} label="MPR" title="Multiplanar reconstruction — three orthogonal planes in their own viewport (M)" active={!!mpr} onClick={() => (mpr ? st().exitMpr() : st().enterMpr())} disabled={noImage && !mpr} />
         <TBtn
           icon={Cuboid}
           label="VRT"
-          title="Volume rendering with scissors — 3D view in the main window (Shift+V)"
-          active={!!(mpr && vrt)}
-          onClick={() => (mpr && vrt ? st().exitMprVrt() : st().enterMprVrt())}
-          disabled={noImage && !mpr}
+          title="Volume rendering with scissors — 3D view in its own viewport (Shift+V)"
+          active={!!vrt}
+          onClick={() => (vrt ? st().exitVrt() : st().enterVrt())}
+          disabled={noImage && !vrt}
         />
         <TBtn
           icon={Activity}
