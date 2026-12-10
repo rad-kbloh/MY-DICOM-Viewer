@@ -251,7 +251,9 @@ contrast-filled vessels. A plain HU threshold cannot do this — a bright vessel
 threshold always leaves a grey rind of partial-volume voxels at the bone margin — so the volume is **edge-segmented** instead:
 
 1. **Seed** — voxels at or above the **threshold** are cortical bone. Connected dense regions smaller than **min size**
-   (default 100 mm³) are kept (calcifications, stents, clips).
+   (default 100 mm³) are kept (calcifications, stents, clips). A morphological **opening** of **Vessel** radius
+   (default 2 mm) then removes bright structures too thin to be bone — contrast-filled vessels, which are bright like
+   cortical bone but tubular, while thick bone survives intact.
 2. **Grow** — the seed is grown through the band (100 HU … threshold) but only across voxels whose local gradient
    magnitude passes an **Edge** sensitivity test. The bone/soft-tissue interface is one of the sharpest edges in a CT,
    so the growth stops at the gradient ridge — the anatomical bone margin — instead of a fixed offset. **Edge** 0 → only
@@ -260,14 +262,15 @@ threshold always leaves a grey rind of partial-volume voxels at the bone margin 
    away) fills pinholes and the gutters between adjacent bones (ribs, vertebrae) so the removed shell is contiguous.
 4. **Leak guard** — band-grown regions not connected to real bone (partial-volume shell bleeding into a vessel or the
    table) are severed by a flood-fill from the seed; the seed itself is always preserved.
-5. **Seal** — before hole-filling, a band-constrained dilation (**Seal**, default 2 mm) bridges the gaps in the cortex
-   ring — the foramina and vascular channels that punch through real bone, plus the sampling gaps left on the decimated
-   grid. Without this, the hole-fill's border flood leaks through those gaps into the marrow cavity and marks it
-   "outside", so it is never filled. Sealing the ring first makes the marrow truly enclosed.
-6. **Fill holes** — the marrow cavity inside the cortex is low HU (below the band), so the growth never reaches it.
-   A flood-fill from the volume borders through the non-mask voxels marks everything outside; any non-mask voxel not
-   reached is enclosed by bone and is filled. This captures the **whole bone — cortex shell plus marrow** — not just
-   the shell, so the inner cavity is removed too.
+5. **Seal** — before hole-filling, a morphological **closing** (dilate then erode, **not** constrained by the HU band,
+   **Seal** default 2 mm) bridges the gaps in the cortex ring. Real foramina, vascular channels and air pockets sit
+   *below* the band, so a band-constrained dilation cannot cross them and the hole-fill's border flood leaks through
+   into the marrow cavity, marking it "outside". The closing bridges gaps smaller than the radius regardless of their
+   HU (the erode restores the boundary, so soft tissue is not eaten), making the marrow truly enclosed.
+6. **Fill holes** — the marrow cavity (and any enclosed trabecular bone) inside the sealed cortex is low HU (below the
+   band), so the growth never reaches it. A flood-fill from the volume borders through the non-mask voxels marks
+   everything outside; any non-mask voxel not reached is enclosed by bone and is filled. This captures the **whole
+   bone — cortex shell plus marrow** — not just the shell, so the inner cavity is removed too.
 
 **Margin** (default 3 mm) is a hard cap on how far the growth may reach past the seed. The removed voxels are replaced by
 soft-tissue density, so surfaces stay closed. The mask is applied to the VRT as a single *Bone removal* cut and is
@@ -282,8 +285,10 @@ removed and fine-tune it in 2D before it hits the 3D view.
   of the configured **Brush** radius (1–10 mm) into the mask. **Add** mode paints bone; **Subtract** mode erases it.
   The brush only affects voxels in the band (≥ 100 HU for *Add*), so soft tissue is never deleted. Every stroke updates
   the mask, the MPR overlay, and the VRT cut in real time.
-* **Threshold / Edge / Margin** sliders in the **Bone** bar re-segment the skeleton. Adjust them and click **Re-segment**
-  (or the brush edits accumulate on top of the current mask).
+* **Threshold / Edge / Margin / Vessel** sliders in the **Bone** bar re-segment the skeleton. Adjust them and click **Re-segment**
+  (or the brush edits accumulate on top of the current mask). **Vessel** controls how thin a bright structure must be to
+  be rejected as a contrast vessel rather than kept as bone — raise it if vessels leak through, lower it if thin bone is
+  being dropped.
 
 It needs a CT series in Hounsfield units (the controls are disabled for MR / PET) and takes about 2 s for a 512 × 512 × 57
 volume; volumes above 48 million voxels are analysed on a decimated grid and expanded back to full resolution.
