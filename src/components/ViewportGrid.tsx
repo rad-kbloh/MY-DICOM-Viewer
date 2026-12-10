@@ -5,6 +5,7 @@ import VrtPane from './VrtPane';
 import VesselWorkspace from '../vessel/VesselWorkspace';
 import { useVessel } from '../vessel/session';
 import { isRotated } from '../viewer/oblique';
+import { SMART_BONE_DEFAULTS } from '../viewer/boneSegment';
 import { Btn } from './ui';
 import { findSeries } from '../dicom/library';
 
@@ -117,7 +118,7 @@ function BoneBar() {
   const brush = useStore((s) => s.tools.left === 'bone-brush');
   const setTool = useStore((s) => s.setTool);
   const isCT = !!vol && vol.unit === 'HU';
-  const p = bone?.params ?? { threshold: 300, edge: 0.5, margin: 3, minSize: 100, bridge: 1.5, close: 1 };
+  const p = bone?.params ?? SMART_BONE_DEFAULTS;
   const info = bone?.info;
   const hasMask = !!bone?.mask;
   return (
@@ -157,6 +158,11 @@ function BoneBar() {
             Margin
             <input type="range" min={0} max={8} step={0.5} value={p.margin} onChange={(e) => setBoneParams({ margin: +e.target.value })} className="w-20 accent-[#3d8bfd]" />
             <span className="w-12 tabular-nums text-gray-100">{p.margin.toFixed(1)} mm</span>
+          </label>
+          <label className="flex items-center gap-1.5" title="Reject bright structures this thin (contrast vessels) while keeping bone">
+            Vessel
+            <input type="range" min={0} max={6} step={0.5} value={p.vessel} onChange={(e) => setBoneParams({ vessel: +e.target.value })} className="w-20 accent-[#3d8bfd]" />
+            <span className="w-12 tabular-nums text-gray-100">{p.vessel.toFixed(1)} mm</span>
           </label>
           <div className="mx-1 h-5 w-px bg-[#3b424d]" />
           <div className="flex overflow-hidden rounded-sm border border-[#4a5260]">
