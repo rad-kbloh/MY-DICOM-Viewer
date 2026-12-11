@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test:dicom-export": "node tests/dicom-export-writer.test.mjs && node tests/dicom-export-archive.test.mjs"
+    "test:dicom-export": "node tests/dicom-export-writer.test.mjs && node tests/dicom-export-archive.test.mjs",
+    "test:video-export": "node tests/video-export.test.mjs"
   },
   "dependencies": {
     "@cornerstonejs/codec-charls": "^1.2.7",
