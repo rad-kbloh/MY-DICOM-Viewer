@@ -10,3 +10,14 @@ declare module '@cornerstonejs/codec-openjpeg/decode' {
   const factory: (opts?: any) => Promise<any>;
   export default factory;
 }
+
+declare module '@cornerstonejs/codec-charls' {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const factory: (opts?: any) => Promise<any>;
+  export default factory;
+}
+
+declare module '@cornerstonejs/codec-charls/wasm?url&inline' {
+  const url: string;
+  export default url;
+}

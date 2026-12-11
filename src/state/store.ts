@@ -24,7 +24,7 @@ import { cross, dot, norm3 } from '../viewer/math';
 
 export type ToolId = 'wl' | 'scroll' | 'zoom' | 'pan' | 'rotate' | 'magnify' | 'crosshair' | 'bone-brush' | AnnType;
 export type WheelTool = 'scroll' | 'zoom' | 'none';
-export type DialogId = 'tags' | 'wl' | 'help' | 'settings' | 'about' | 'query' | 'patient' | 'video' | 'fusion' | null;
+export type DialogId = 'tags' | 'wl' | 'help' | 'settings' | 'about' | 'query' | 'patient' | 'video' | 'dicom-export' | 'fusion' | null;
 
 export interface VP {
   id: string;
