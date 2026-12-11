@@ -77,8 +77,21 @@ const CURSORS: Partial<Record<ToolId, string>> = {
 
 export default function Viewport({ id }: { id: string }) {
   const vp = useStore((s) => s.viewports[id]);
-  const viewports = useStore((s) => s.viewports);
   const gridIds = useStore((s) => s.gridIds);
+  // Reference lines depend on other panes' series and slice only—not their zoom, pan,
+  // window, or other view settings. Keep this selector primitive so unrelated viewport
+  // updates don't repaint every canvas in the grid.
+  const refLineKey = useStore((s) =>
+    s.settings.refLines && !s.viewports[id]?.mprPlane
+      ? s.gridIds
+          .filter((gid) => gid !== id)
+          .map((gid) => {
+            const other = s.viewports[gid];
+            return `${gid}:${other?.seriesUid ?? ''}:${other?.index ?? 0}`;
+          })
+          .join('|')
+      : ''
+  );
   const active = useStore((s) => s.activeId === id);
   const settings = useStore((s) => s.settings);
   const studies = useStore((s) => s.studies);
@@ -91,6 +104,15 @@ export default function Viewport({ id }: { id: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const offRef = useRef<HTMLCanvasElement | null>(null);
   const imgDataRef = useRef<ImageData | null>(null);
+  const boneOverlayCache = useRef<{
+    volume: Volume;
+    plane: Plane;
+    mask: Uint8Array;
+    index: number;
+    cols: number;
+    rows: number;
+    canvas: HTMLCanvasElement;
+  } | null>(null);
   const lastKey = useRef('');
   const dragRef = useRef<Drag | null>(null);
   const wheelAcc = useRef(0);
@@ -359,13 +381,14 @@ export default function Viewport({ id }: { id: string }) {
         for (const ln of mprLines(volume, plane, mpr.frames, mpr.cursor))
           refLines.push({ a: ln.a, b: ln.b, color: PLANE_COLORS[ln.plane], width: 1.2, handles: mpr.obliqueMode });
       }
-    } else if (settings.refLines && dispRef && series) {
+    } else if (settings.refLines && refLineKey && dispRef && series) {
       const target = imagePlane(dispRef);
       if (target) {
         const nT = planeNormal(target);
+        const otherViewports = useStore.getState().viewports;
         for (const gid of gridIds) {
           if (gid === id) continue;
-          const o = viewports[gid];
+          const o = otherViewports[gid];
           if (!o?.seriesUid) continue;
           const os = findSeries(studies, o.seriesUid);
           if (!os || !os.frameOfReference || os.frameOfReference !== series.frameOfReference) continue;
@@ -464,38 +487,49 @@ export default function Viewport({ id }: { id: string }) {
     }
 
     // ---- bone segmentation overlay (MPR panes only) ----
-    // Build a same-resolution canvas from the 2D slice of the bone mask so it is drawn
-    // with exactly the same view transform as the image, under the lines and annotations.
+    // Cache by the source mask and displayed slice. Pan, zoom, window/level, and hover
+    // repaints reuse the already-rasterized canvas instead of allocating fresh pixel
+    // buffers; a new slice or edited mask naturally invalidates it.
     let boneOverlay: HTMLCanvasElement | null = null;
     if (volume && plane && frame && bone?.seriesUid === volume.seriesUid && bone.mask && bone.grid) {
-      const slice = boneSlice(
-        { data: volume.data, cols: volume.cols, rows: volume.rows, depth: volume.depth, sx: volume.sx, sy: volume.sy, sz: volume.sz, min: volume.min, max: volume.max, zSign: volume.zSign },
-        bone.mask,
-        plane,
-        mprIndex
-      );
-      if (slice && slice.length === frame.cols * frame.rows) {
-        const bc = document.createElement('canvas');
-        bc.width = frame.cols;
-        bc.height = frame.rows;
-        const bg = bc.getContext('2d')!;
-        const img = bg.createImageData(frame.cols, frame.rows);
-        // bone colour: warm amber so it reads against the greyscale CT and the plane accents
-        const r = 0xff;
-        const g = 0xb0;
-        const b = 0x30;
-        for (let i = 0; i < slice.length; i++) {
-          const v = slice[i];
-          const o = i * 4;
-          img.data[o] = r;
-          img.data[o + 1] = g;
-          img.data[o + 2] = b;
-          img.data[o + 3] = v ? 220 : 0;
-        }
-        bg.putImageData(img, 0, 0);
-        boneOverlay = bc;
+      const cached = boneOverlayCache.current;
+      if (
+        cached &&
+        cached.volume === volume &&
+        cached.plane === plane &&
+        cached.mask === bone.mask &&
+        cached.index === mprIndex &&
+        cached.cols === frame.cols &&
+        cached.rows === frame.rows
+      ) {
+        boneOverlay = cached.canvas;
+      } else {
+        const slice = boneSlice(
+          { data: volume.data, cols: volume.cols, rows: volume.rows, depth: volume.depth, sx: volume.sx, sy: volume.sy, sz: volume.sz, min: volume.min, max: volume.max, zSign: volume.zSign },
+          bone.mask,
+          plane,
+          mprIndex
+        );
+        if (slice && slice.length === frame.cols * frame.rows) {
+          const bc = document.createElement('canvas');
+          bc.width = frame.cols;
+          bc.height = frame.rows;
+          const bg = bc.getContext('2d')!;
+          const img = bg.createImageData(frame.cols, frame.rows);
+          // bone colour: warm amber so it reads against the greyscale CT and the plane accents
+          for (let i = 0; i < slice.length; i++) {
+            const o = i * 4;
+            img.data[o] = 0xff;
+            img.data[o + 1] = 0xb0;
+            img.data[o + 2] = 0x30;
+            img.data[o + 3] = slice[i] ? 220 : 0;
+          }
+          bg.putImageData(img, 0, 0);
+          boneOverlay = bc;
+          boneOverlayCache.current = { volume, plane, mask: bone.mask, index: mprIndex, cols: frame.cols, rows: frame.rows, canvas: bc };
+        } else boneOverlayCache.current = null;
       }
-    }
+    } else boneOverlayCache.current = null;
 
     // The colour bar must mirror the very window that was painted, on every repaint
     // (WC/WW drags, palette, SUV factor, on/off) — so publish it here. It is keyed off
