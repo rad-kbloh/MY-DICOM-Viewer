@@ -7,6 +7,7 @@ import { Btn, Dialog, Toggle } from './ui';
 import QueryDialog from './QueryDialog';
 import PatientDialog from './PatientDialog';
 import VideoExportDialog from './VideoExportDialog';
+import DicomExportDialog from './DicomExportDialog';
 import FusionDialog from './FusionDialog';
 import { getViewportWL } from './Viewport';
 import { CheckCircle2, AlertTriangle, Info as InfoIcon } from 'lucide-react';
@@ -231,8 +232,8 @@ function AboutDialog() {
           <li>Length, angle, Cobb, ellipse / rectangle / polygon ROI statistics, pixel probe, text and arrows</li>
           <li>Cine, synchronised scrolling by slice position, reference lines</li>
           <li>MPR (axial / coronal / sagittal) with crosshair, average / MIP / MinIP slab</li>
-          <li>DICOM tag browser, PNG / JPEG export, clipboard copy</li>
-          <li>Transfer syntaxes: Implicit / Explicit LE &amp; BE, RLE, JPEG baseline, JPEG lossless, JPEG 2000</li>
+          <li>DICOM tag browser, DICOM series/study ZIP export, PNG / JPEG export, clipboard copy</li>
+          <li>Transfer syntaxes: Implicit / Explicit LE &amp; BE, RLE, JPEG baseline / lossless, JPEG-LS, JPEG 2000</li>
         </ul>
         <p className="text-[11.5px] text-gray-500">Not a medical device. Not intended for diagnostic use. The built-in sample is a synthetic phantom.</p>
       </div>
@@ -323,6 +324,7 @@ export default function Dialogs() {
       {dialog === 'query' && <QueryDialog />}
       {dialog === 'patient' && <PatientDialog />}
       {dialog === 'video' && <VideoExportDialog />}
+      {dialog === 'dicom-export' && <DicomExportDialog />}
       {dialog === 'fusion' && <FusionDialog />}
       {textDialog && <TextDialog />}
       <Busy />

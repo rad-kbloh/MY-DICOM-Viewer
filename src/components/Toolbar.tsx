@@ -697,13 +697,22 @@ export default function Toolbar() {
             </>
           )}
         </Dropdown>
-        <Dropdown renderButton={({ toggle, open }) => <TBtn icon={Download} label="Export" caret active={open} onClick={toggle} disabled={noImage && !mpr} title="Save images or a video of the series" />}>
+        <Dropdown renderButton={({ toggle, open }) => <TBtn icon={Download} label="Export" caret active={open} onClick={toggle} disabled={noImage && !mpr} title="Export viewport images, DICOM objects or video" />}>
           {(close) => (
             <>
               <MenuItem icon={<ImageIcon size={14} />} label="Save viewport as PNG" onClick={() => { exportViewport('png'); close(); }} />
               <MenuItem icon={<ImageIcon size={14} />} label="Save viewport as JPEG" onClick={() => { exportViewport('jpeg'); close(); }} />
               <MenuItem icon={<Copy size={14} />} label="Copy viewport to clipboard" onClick={() => { exportViewport('clipboard'); close(); }} />
               <MenuSep />
+              <MenuItem
+                icon={<FileText size={14} />}
+                label="Export series or study as DICOM…"
+                onClick={() => {
+                  st().openDialog('dicom-export');
+                  close();
+                }}
+                disabled={!activeStudyUid()}
+              />
               <MenuItem
                 icon={<Film size={14} />}
                 label={`Export series as video… (${stackInfo(activeId).count} images)`}

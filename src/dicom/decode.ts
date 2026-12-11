@@ -1,6 +1,7 @@
 import dicomParser from 'dicom-parser';
 import { Decoder as LosslessDecoder } from 'jpeg-lossless-decoder-js';
 import type { Frame, ImageRef, Instance, PixelArray } from './types';
+import { getCharLS } from './charls';
 
 const TS = {
   implicitLE: '1.2.840.10008.1.2',
@@ -44,13 +45,14 @@ export function clearFrameCache() {
   totalBytes = 0;
 }
 
-type Kind = 'native' | 'rle' | 'jpeg' | 'jpeg-lossless' | 'jpeg2000' | 'unsupported';
+type Kind = 'native' | 'rle' | 'jpeg' | 'jpeg-lossless' | 'jpeg-ls' | 'jpeg2000' | 'unsupported';
 
 function kindOf(ts: string): Kind {
   if (ts === TS.implicitLE || ts === TS.explicitLE || ts === TS.explicitBE || ts === TS.deflated) return 'native';
   if (ts === TS.rle) return 'rle';
   if (ts === '1.2.840.10008.1.2.4.50' || ts === '1.2.840.10008.1.2.4.51') return 'jpeg';
   if (ts === '1.2.840.10008.1.2.4.57' || ts === '1.2.840.10008.1.2.4.70') return 'jpeg-lossless';
+  if (ts === '1.2.840.10008.1.2.4.80' || ts === '1.2.840.10008.1.2.4.81') return 'jpeg-ls';
   if (ts === '1.2.840.10008.1.2.4.90' || ts === '1.2.840.10008.1.2.4.91') return 'jpeg2000';
   return 'unsupported';
 }
@@ -194,7 +196,46 @@ async function decodeJ2K(bytes: Uint8Array): Promise<{ data: PixelArray; samples
   return { data, samples: fi.componentCount };
 }
 
-async function decode(ref: ImageRef): Promise<Frame> {
+export interface StoredFrame {
+  rows: number;
+  cols: number;
+  samples: number;
+  data: PixelArray;
+  photometric: string;
+  planar: number;
+}
+
+async function decodeJpegLs(inst: Instance, bytes: Uint8Array): Promise<{ data: PixelArray; samples: number }> {
+  if (inst.bitsAllocated !== 8 && inst.bitsAllocated !== 16) {
+    throw new Error(`JPEG-LS decoding requires 8- or 16-bit allocated pixels, not ${inst.bitsAllocated}-bit`);
+  }
+  const mod = await getCharLS();
+  const decoder = new mod.JpegLSDecoder();
+  try {
+    const source = decoder.getEncodedBuffer(bytes.length);
+    source.set(bytes);
+    decoder.decode();
+    const info = decoder.getFrameInfo();
+    if (info.width !== inst.cols || info.height !== inst.rows) throw new Error('JPEG-LS frame dimensions do not match the DICOM image');
+    const decoded = decoder.getDecodedBuffer().slice();
+    const sampleCount = info.width * info.height * info.componentCount;
+    const expectedBytes = sampleCount * (inst.bitsAllocated / 8);
+    if (decoded.byteLength < expectedBytes) throw new Error('JPEG-LS decoder returned a truncated pixel buffer');
+    const data: PixelArray = inst.bitsAllocated === 8
+      ? inst.pixelRepresentation === 1
+        ? new Int8Array(decoded.buffer, decoded.byteOffset, sampleCount)
+        : new Uint8Array(decoded.buffer, decoded.byteOffset, sampleCount)
+      : inst.pixelRepresentation === 1
+        ? new Int16Array(decoded.buffer, decoded.byteOffset, sampleCount)
+        : new Uint16Array(decoded.buffer, decoded.byteOffset, sampleCount);
+    return { data, samples: info.componentCount };
+  } finally {
+    decoder.delete();
+  }
+}
+
+/** Decode a stored pixel frame without the display-oriented rescale, palette or color transforms. */
+export async function getStoredFrame(ref: ImageRef): Promise<StoredFrame> {
   const inst = ref.inst;
   const kind = kindOf(inst.transferSyntax);
   const signed = inst.pixelRepresentation === 1;
@@ -215,7 +256,7 @@ async function decode(ref: ImageRef): Promise<Frame> {
     if (start + frameSize > inst.byteArray.length) throw new Error('Pixel data is truncated');
     const bytes = inst.byteArray.subarray(start, start + frameSize);
     if (ybr422) {
-      // horizontally sub-sampled chroma: Y1 Y2 Cb Cr -> two full YCbCr pixels
+      // Expand the subsampled chroma to full YBR pixels before writing a standard uncompressed or JPEG-LS frame.
       const out = new Uint8Array(n * 3);
       for (let i = 0, j = 0; i + 1 < n; i += 2, j += 4) {
         const cb = bytes[j + 2];
@@ -228,6 +269,7 @@ async function decode(ref: ImageRef): Promise<Frame> {
         out[i * 3 + 5] = cr;
       }
       data = out;
+      planar = 0;
     } else {
       data = toTyped(bytes, inst.bitsAllocated, signed, inst.transferSyntax === TS.explicitBE);
     }
@@ -249,6 +291,12 @@ async function decode(ref: ImageRef): Promise<Frame> {
     if (inst.bitsAllocated <= 8) data = signed ? new Int8Array(out.buffer) : new Uint8Array(out.buffer);
     else data = signed ? new Int16Array(out.buffer) : new Uint16Array(out.buffer);
     planar = 0;
+  } else if (kind === 'jpeg-ls') {
+    const bytes = encapsulatedFrame(inst, ref.frame);
+    const decoded = await decodeJpegLs(inst, bytes);
+    data = decoded.data;
+    samples = decoded.samples;
+    planar = 0;
   } else if (kind === 'jpeg2000') {
     const bytes = encapsulatedFrame(inst, ref.frame);
     const r = await decodeJ2K(bytes);
@@ -259,7 +307,12 @@ async function decode(ref: ImageRef): Promise<Frame> {
   } else {
     throw new Error(`Unsupported transfer syntax: ${transferSyntaxName(inst.transferSyntax)}`);
   }
-  return buildFrame(inst, data, samples, photometric, planar);
+  return { rows: inst.rows, cols: inst.cols, samples, data, photometric, planar };
+}
+
+async function decode(ref: ImageRef): Promise<Frame> {
+  const raw = await getStoredFrame(ref);
+  return buildFrame(ref.inst, raw.data, raw.samples, raw.photometric, raw.planar);
 }
 
 function buildFrame(inst: Instance, data: PixelArray, samples: number, photometric: string, planar: number): Frame {
