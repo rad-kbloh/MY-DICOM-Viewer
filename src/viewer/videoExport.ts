@@ -60,7 +60,11 @@ const AVC_CANDIDATES = [
   'avc1.42001f',
   'avc1.42001e',
 ];
-const HEVC_CANDIDATES = ['hvc1.1.6.L93.B0', 'hev1.1.6.L93.B0', 'hvc1.1.6.L120.B0', 'hev1.1.6.L120.B0'];
+// Keep the selected sample-entry family aligned with the WebCodecs codec string.
+const HEVC_CANDIDATES = [
+  'hvc1.1.6.L93.B0', 'hvc1.1.6.L120.B0', 'hvc1.1.6.L123.B0', 'hvc1.1.6.L150.B0', 'hvc1.1.6.L153.B0', 'hvc1.1.6.L156.B0',
+  'hev1.1.6.L93.B0', 'hev1.1.6.L120.B0', 'hev1.1.6.L123.B0', 'hev1.1.6.L150.B0', 'hev1.1.6.L153.B0', 'hev1.1.6.L156.B0',
+];
 const AV1_CANDIDATES = ['av01.0.08M.08', 'av01.0.05M.08', 'av01.0.04M.08'];
 const MP4_MIMES: Record<'h264' | 'h265' | 'av1', string[]> = {
   h264: ['video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=avc1', 'video/mp4'],
@@ -83,12 +87,30 @@ function mediaRecorderMime(candidates: string[]): string | null {
   return null;
 }
 
-async function probeWebCodecs(candidates: string[]): Promise<string | null> {
+interface EncoderProbeConfig {
+  width?: number;
+  height?: number;
+  fps?: number;
+  bitrate?: number;
+}
+
+async function probeWebCodecs(candidates: string[], options: EncoderProbeConfig = {}): Promise<string | null> {
   if (typeof VideoEncoder === 'undefined') return null;
+  const config = {
+    width: options.width ?? 640,
+    height: options.height ?? 480,
+    bitrate: options.bitrate ?? 4_000_000,
+    framerate: options.fps ?? 15,
+  };
   for (const codec of candidates) {
     try {
-      const result = await VideoEncoder.isConfigSupported({ codec, width: 640, height: 480, bitrate: 4_000_000, framerate: 15 });
-      if (result.supported) return codec;
+      const result = await VideoEncoder.isConfigSupported({ codec, ...config });
+      if (result.supported) {
+        const supportedCodec = result.config?.codec ?? codec;
+        const hevcFamily = /^(hvc1|hev1)(?:\.|$)/i.exec(codec)?.[1];
+        if (hevcFamily && !supportedCodec.toLowerCase().startsWith(hevcFamily.toLowerCase())) continue;
+        return supportedCodec;
+      }
     } catch {
       /* try the next codec string */
     }
@@ -96,9 +118,9 @@ async function probeWebCodecs(candidates: string[]): Promise<string | null> {
   return null;
 }
 
-async function probeMp4Codec(key: 'h264' | 'h265' | 'av1', candidates: string[]): Promise<VideoCodecChoice | null> {
+async function probeMp4Codec(key: 'h264' | 'h265' | 'av1', candidates: string[], options: EncoderProbeConfig): Promise<VideoCodecChoice | null> {
   const [webCodecs, recorder] = await Promise.all([
-    probeWebCodecs(candidates),
+    probeWebCodecs(candidates, options),
     Promise.resolve(mediaRecorderMime(MP4_MIMES[key])),
   ]);
   if (webCodecs) return { method: 'webcodecs', codec: webCodecs, fallback: recorder ?? undefined };
@@ -107,11 +129,11 @@ async function probeMp4Codec(key: 'h264' | 'h265' | 'av1', candidates: string[])
 }
 
 /** Ask the current browser which requested codecs it can actually encode. */
-export async function probeEncoders(): Promise<EncoderSupport> {
+export async function probeEncoders(options: EncoderProbeConfig = {}): Promise<EncoderSupport> {
   const [h264, h265, av1] = await Promise.all([
-    probeMp4Codec('h264', AVC_CANDIDATES),
-    probeMp4Codec('h265', HEVC_CANDIDATES),
-    probeMp4Codec('av1', AV1_CANDIDATES),
+    probeMp4Codec('h264', AVC_CANDIDATES, options),
+    probeMp4Codec('h265', HEVC_CANDIDATES, options),
+    probeMp4Codec('av1', AV1_CANDIDATES, options),
   ]);
   return { h264, h265, av1, webm: mediaRecorderMime(WEBM_MIMES) };
 }
@@ -164,6 +186,136 @@ function codecFor(format: VideoFormat): 'avc' | 'hevc' | 'av1' {
   return 'avc';
 }
 
+function bufferSourceBytes(source: AllowSharedBufferSource): Uint8Array {
+  if (ArrayBuffer.isView(source)) return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+  return new Uint8Array(source as ArrayBuffer);
+}
+
+function findAnnexBStartCode(bytes: Uint8Array, from: number): { offset: number; size: number } | null {
+  for (let i = from; i + 2 < bytes.length; i++) {
+    if (bytes[i] !== 0 || bytes[i + 1] !== 0) continue;
+    if (bytes[i + 2] === 1) return { offset: i, size: 3 };
+    if (i + 3 < bytes.length && bytes[i + 2] === 0 && bytes[i + 3] === 1) return { offset: i, size: 4 };
+  }
+  return null;
+}
+
+function hevcLengthSize(config: Uint8Array, sampleEntry: 'hvc1' | 'hev1'): number {
+  if (config.length < 23) throw new Error('The HEVC encoder returned an incomplete hvcC decoder configuration');
+  const lengthSize = (config[21] & 0x03) + 1;
+  const parameterSets = new Set<number>();
+  let offset = 23;
+  for (let array = 0; array < config[22]; array++) {
+    if (offset + 3 > config.length) throw new Error('The HEVC encoder returned a truncated hvcC parameter array');
+    const arrayType = config[offset++] & 0x3f;
+    const count = (config[offset] << 8) | config[offset + 1];
+    offset += 2;
+    for (let i = 0; i < count; i++) {
+      if (offset + 2 > config.length) throw new Error('The HEVC encoder returned a truncated hvcC NAL length');
+      const nalLength = (config[offset] << 8) | config[offset + 1];
+      offset += 2;
+      if (nalLength < 2 || offset + nalLength > config.length) throw new Error('The HEVC encoder returned an invalid hvcC NAL unit');
+      const nalUnitType = (config[offset] >> 1) & 0x3f;
+      if (nalUnitType !== arrayType) throw new Error('The HEVC encoder returned a mismatched hvcC NAL array');
+      parameterSets.add(nalUnitType);
+      offset += nalLength;
+    }
+  }
+  if (sampleEntry === 'hvc1' && ![32, 33, 34].every((type) => parameterSets.has(type))) {
+    throw new Error('The HEVC encoder returned hvcC without the required VPS/SPS/PPS parameter sets');
+  }
+  return lengthSize;
+}
+
+function annexBNalUnits(bytes: Uint8Array, firstStart: { offset: number; size: number }): Uint8Array[] {
+  const nals: Uint8Array[] = [];
+  let start = firstStart.offset + firstStart.size;
+  while (start < bytes.length) {
+    const next = findAnnexBStartCode(bytes, start);
+    let end = next?.offset ?? bytes.length;
+    while (end > start && bytes[end - 1] === 0) end--; // strip Annex-B trailing_zero_8bits
+    if (end - start >= 2) nals.push(bytes.subarray(start, end));
+    if (!next) break;
+    start = next.offset + next.size;
+  }
+  return nals;
+}
+
+function lengthPrefixedNalUnits(bytes: Uint8Array, lengthSize: number): Uint8Array[] {
+  const nals: Uint8Array[] = [];
+  let offset = 0;
+  while (offset < bytes.length) {
+    if (offset + lengthSize > bytes.length) throw new Error('The HEVC encoder returned a truncated NAL length');
+    let length = 0;
+    for (let i = 0; i < lengthSize; i++) length = length * 256 + bytes[offset + i];
+    offset += lengthSize;
+    if (length < 2 || offset + length > bytes.length) throw new Error('The HEVC encoder returned an invalid length-prefixed NAL unit');
+    nals.push(bytes.subarray(offset, offset + length));
+    offset += length;
+  }
+  return nals;
+}
+
+/** Normalize HEVC chunks to the length-prefixed, out-of-band format required by an MP4 hvc1 sample entry. */
+export function hevcChunkToMp4(
+  bytes: Uint8Array,
+  decoderDescription: AllowSharedBufferSource,
+  sampleEntry: 'hvc1' | 'hev1' = 'hvc1',
+): Uint8Array {
+  const config = bufferSourceBytes(decoderDescription);
+  const lengthSize = hevcLengthSize(config, sampleEntry);
+  const firstStart = findAnnexBStartCode(bytes, 0);
+  const annexB = firstStart && bytes.subarray(0, firstStart.offset).every((byte) => byte === 0);
+  const sourceNals = annexB && firstStart ? annexBNalUnits(bytes, firstStart) : lengthPrefixedNalUnits(bytes, lengthSize);
+  // hvc1 carries VPS/SPS/PPS in hvcC; hev1 may also carry them in-band.
+  const nals = sampleEntry === 'hev1' ? sourceNals : sourceNals.filter((nal) => {
+    const nalUnitType = (nal[0] >> 1) & 0x3f;
+    return nalUnitType < 32 || nalUnitType > 34;
+  });
+  if (nals.length === 0) throw new Error('The HEVC encoder returned no coded picture NAL units');
+
+  const maxNalLength = 2 ** (lengthSize * 8) - 1;
+  const outputLength = nals.reduce((sum, nal) => {
+    if (nal.length > maxNalLength) throw new Error('An HEVC NAL unit exceeds the hvcC length field');
+    return sum + lengthSize + nal.length;
+  }, 0);
+  const output = new Uint8Array(outputLength);
+  let offset = 0;
+  for (const nal of nals) {
+    let length = nal.length;
+    for (let i = lengthSize - 1; i >= 0; i--) {
+      output[offset + i] = length & 0xff;
+      length >>>= 8;
+    }
+    offset += lengthSize;
+    output.set(nal, offset);
+    offset += nal.length;
+  }
+  return output;
+}
+
+function setHevcSampleEntry(buffer: ArrayBuffer, sampleEntry: 'hvc1' | 'hev1'): void {
+  if (sampleEntry === 'hvc1') return; // mp4-muxer already uses this sample entry.
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  const typeAt = (offset: number, value: string) =>
+    offset + 4 <= bytes.length && value.split('').every((char, index) => bytes[offset + index] === char.charCodeAt(0));
+
+  // Locate the hvc1 visual sample entry by its box header and mandatory hvcC child,
+  // then change only that FourCC. The sample entry's fixed visual header is 78 bytes.
+  for (let typeOffset = 4; typeOffset + 4 <= bytes.length; typeOffset++) {
+    if (!typeAt(typeOffset, 'hvc1')) continue;
+    const boxStart = typeOffset - 4;
+    const boxSize = view.getUint32(boxStart, false);
+    const boxEnd = boxStart + boxSize;
+    const hvcCTypeOffset = boxStart + 90;
+    if (boxSize < 94 || boxEnd > bytes.length || !typeAt(hvcCTypeOffset, 'hvcC')) continue;
+    bytes.set([0x68, 0x65, 0x76, 0x31], typeOffset); // hev1
+    return;
+  }
+  throw new Error('Unable to write the HEVC hev1 sample entry to the MP4 container');
+}
+
 function supportFor(support: EncoderSupport, format: VideoFormat): VideoCodecChoice | null {
   if (format === 'mp4-h264') return support.h264;
   if (format === 'mp4-h265') return support.h265;
@@ -183,14 +335,43 @@ async function encodeMp4WebCodecs(
   if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') throw new Error('WebCodecs is unavailable');
   const bitrate = bitrateFor(width, height, o.fps, o.quality);
   const codec = codecFor(o.format);
+  const hevcSampleEntry: 'hvc1' | 'hev1' = choice.codec.toLowerCase().startsWith('hev1') ? 'hev1' : 'hvc1';
   const muxer = new Muxer({
     target: new ArrayBufferTarget(),
     video: { codec, width, height, frameRate: o.fps },
     fastStart: 'in-memory',
   });
   let encoderError: unknown = null;
+  let hevcDescription: AllowSharedBufferSource | undefined;
+  let outputCount = 0;
   const encoder = new VideoEncoder({
-    output: (chunk, metadata) => muxer.addVideoChunk(chunk, metadata),
+    output: (chunk, metadata) => {
+      if (encoderError) return;
+      try {
+        if (codec === 'hevc') {
+          const decoderConfig = metadata?.decoderConfig;
+          if (decoderConfig) {
+            if (!decoderConfig.codec.toLowerCase().startsWith(hevcSampleEntry)) {
+              throw new Error(`The HEVC encoder returned ${decoderConfig.codec} configuration for a ${hevcSampleEntry} MP4 track`);
+            }
+            if (!decoderConfig.description || decoderConfig.description.byteLength < 23) {
+              throw new Error('The HEVC encoder did not provide the hvcC configuration required for MP4');
+            }
+            hevcDescription = decoderConfig.description;
+          }
+          if (!hevcDescription) throw new Error('The HEVC encoder did not provide hvcC decoder configuration');
+          const encoded = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(encoded);
+          const mp4Sample = hevcChunkToMp4(encoded, hevcDescription, hevcSampleEntry);
+          muxer.addVideoChunkRaw(mp4Sample, chunk.type, chunk.timestamp, chunk.duration ?? Math.round(1_000_000 / o.fps), metadata);
+        } else {
+          muxer.addVideoChunk(chunk, metadata);
+        }
+        outputCount++;
+      } catch (error) {
+        encoderError = error;
+      }
+    },
     error: (error) => {
       encoderError = error;
     },
@@ -225,7 +406,10 @@ async function encodeMp4WebCodecs(
     }
     await encoder.flush();
     if (encoderError) throw encoderError;
+    if (outputCount === 0) throw new Error('The video encoder produced no frames');
+    if (codec === 'hevc' && !hevcDescription) throw new Error('The HEVC encoder returned no hvcC decoder configuration');
     muxer.finalize();
+    if (codec === 'hevc') setHevcSampleEntry(muxer.target.buffer, hevcSampleEntry);
   } finally {
     try {
       encoder.close();
@@ -301,7 +485,7 @@ export async function exportVideo(o: VideoExportOptions): Promise<VideoExportRes
   const width = even(first.w * scale);
   const height = even(first.h * scale);
   const { out, draw } = prepareCanvases(first.w, first.h, width, height);
-  const support = await probeEncoders();
+  const support = await probeEncoders({ width, height, fps: o.fps, bitrate: bitrateFor(width, height, o.fps, o.quality) });
 
   if (o.format === 'webm') {
     if (!support.webm) throw new Error('This browser cannot encode WebM');
