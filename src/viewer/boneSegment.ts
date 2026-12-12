@@ -25,15 +25,13 @@
  *  4. Leak guard — band-grown regions not connected to real bone (partial-volume shell
  *     bleeding into a vessel or the table) are severed by a flood-fill from the seed; the
  *     seed itself is always preserved.
- *  5. Seal — a morphological closing (dilate then erode, unconstrained by the HU band)
- *     bridges the low-HU gaps in the cortex ring — foramina, vascular channels, air — that
- *     a band-constrained dilation cannot cross. Sealing the ring first makes the marrow
- *     cavity truly enclosed, so the hole-fill below captures it.
- *  6. Fill holes — the marrow cavity (and any enclosed trabecular bone) inside the sealed
- *     cortex is low HU (below the band), so the growth never reaches it. Flooding from the
- *     volume borders through the non-mask voxels marks everything outside; any non-mask
- *     voxel not reached is enclosed by bone and is filled. This captures the **whole bone —
- *     cortex shell plus marrow** — not just the shell.
+ *  5. Seal — a morphological closing (dilate then erode) bridges small gaps in the cortex
+ *     ring using only the 100-HU-to-threshold band. Soft tissue below 100 HU is not admitted
+ *     to the seal, and bright vessels above the threshold remain protected.
+ *  6. Fill holes — flood from the volume borders through non-mask voxels. Enclosed marrow
+ *     voxels in the same 100-HU-to-threshold band are filled, while below-band soft tissue
+ *     stays intact. This captures measurable marrow and cortical bone without treating every
+ *     dark structure inside the thorax as bone.
  *
  * Everything is millimetre-aware, works on a decimated analysis grid for large volumes,
  * and returns a full-resolution byte mask (1 = remove) plus the statistics the UI shows.
@@ -105,7 +103,7 @@ export const SMART_BONE_DEFAULTS: SmartBoneParams = {
   minSize: 100,
   bridge: 1.5,
   close: 1,
-  vessel: 2,
+  vessel: 1,
   seal: 6,
 };
 
@@ -607,18 +605,10 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
   await phase(0.8);
 
   // ---- 4b. seal the cortex ring (closing), then fill holes
-  // Real cortex is not a sealed shell: foramina, vascular channels and air pockets punch
-  // through it and sit BELOW the band, so a band-constrained dilation cannot bridge them and
-  // the border flood leaks into the marrow, marking it "outside". A morphological CLOSING
-  // (dilate then erode) bridges gaps smaller than `seal` mm regardless of their HU: the
-  // dilate fills the gap, the erode restores the boundary, so soft tissue is not eaten but
-  // small low-HU holes — and the marrow cavity of a tubular bone — are sealed. The result
-  // is unioned with the pre-seal mask so no bone is ever lost.
-  //
-  // The dilate is constrained to never grow into bright voxels (≥ threshold): a contrast
-  // vessel sitting next to the bone is bright, and an unconstrained closing would swallow
-  // it. Restricting growth to voxels below the threshold lets the closing fill low-HU
-  // cavities (marrow, foramina) while leaving vessels untouched.
+  // A morphological CLOSING (dilate then erode) bridges small gaps in the cortex ring.
+  // Dilation is restricted to the allowed 100-HU-to-threshold band: very low-HU soft tissue
+  // is never added to the mask, while bright vessels above the threshold remain protected.
+  // The result is unioned with the pre-seal mask so no detected bone is lost.
   //
   // The erode uses borderZero so a missing neighbour at the volume edge counts as
   // background: without it the dilate reaches the edge and the erode (which would treat a
@@ -632,7 +622,7 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
     if (sealVox[0] + sealVox[1] + sealVox[2] > 0) {
       const pre = A.slice(); // keep all bone intact
       const sealAllow = new Uint8Array(nn);
-      for (let i = 0; i < nn; i++) sealAllow[i] = g[i] < T ? 1 : 0; // never grow into bright
+      for (let i = 0; i < nn; i++) sealAllow[i] = g[i] >= low && g[i] < T ? 1 : 0; // stay above the soft-tissue floor
       morph('dilate', dims, A, B, sealVox, sealAllow); // fill gaps, but not into vessels
       morph('erode', dims, A, B, sealVox, undefined, true); // restore boundary, retract at border
       for (let i = 0; i < nn; i++) if (pre[i]) A[i] = 1; // extensive: never lose bone
@@ -640,10 +630,8 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
   }
   await phase(0.83);
 
-  // ---- 4c. fill holes: the marrow cavity inside the (now sealed) cortex is low HU
-  // (below the band) so the growth never reaches it. With the ring sealed, the marrow is
-  // fully enclosed by the bone mask, so filling the holes captures the whole bone —
-  // cortex shell plus marrow — exactly what the 3D removal should delete. Flood from every
+  // ---- 4c. fill in-band holes enclosed by the now-sealed cortex. Very low-HU soft
+  // tissue remains excluded even when it is inside a closed structure. Flood from every
   // border voxel through the non-mask voxels; anything not reached is a hole (enclosed by
   // bone) and gets filled.
   {
@@ -673,11 +661,9 @@ export async function segmentBone(vol: BoneVolume, params: SmartBoneParams, opts
       if (k > 0) push(p - nxy);
       if (k < nz - 1) push(p + nxy);
     }
-    // anything not outside and not already bone is an enclosed hole → fill it. Only
-    // low-HU voxels are filled: the marrow cavity, foramina and enclosed trabecular bone
-    // are all below the threshold, while a bright structure (a contrast vessel the closing
-    // happened to enclose) must never be removed as bone.
-    for (let i = 0; i < nn; i++) if (!outside[i] && !A[i] && g[i] < T) A[i] = 1;
+    // Fill only in-band voxels in enclosed holes. Below-band soft tissue and bright
+    // structures are preserved.
+    for (let i = 0; i < nn; i++) if (!outside[i] && !A[i] && g[i] >= low && g[i] < T) A[i] = 1;
   }
   await phase(0.86);
 

@@ -6,7 +6,11 @@
 import { newUid, writeDicomFile } from './writer';
 import type { El } from './writer';
 import { parseDicom } from './parser';
-import type { Instance } from './types';
+import type { Instance, V3 } from './types';
+
+/** Example clicks only, never a precomputed path. Key by the actual generated
+ * instance so a clinical scan can never trigger them by sharing a name/tag. */
+export const phantomSeeds = new WeakMap<Instance, { seed: V3; end: V3 | null }[]>();
 
 interface Prim {
   kind: number; // 0 ellipsoid, 1 capsule, 2 lung
@@ -306,6 +310,13 @@ export async function generateDemoStudy(onProgress?: (p: number, label: string) 
     onProgress?.(done / total, 'Generating axial CT series…');
     await tick();
   }
+
+  // SVC and aortic arch, in mm from the centre of voxel (0,0,0).
+  const mm = (x: number, y: number, z: number): V3 => [x + FOV / 2 - dx / 2, y + FOV / 2 - dx / 2, z + 90];
+  if (out.length === nAx) phantomSeeds.set(out[0], [
+    { seed: mm(-29, -16, 105), end: null },
+    { seed: mm(34, 58, -75), end: mm(6, -23, 52) },
+  ]);
 
   // ---------------- Coronal reformat ----------------
   const corSeriesUid = newUid();

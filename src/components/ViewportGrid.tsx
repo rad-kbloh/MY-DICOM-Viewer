@@ -2,6 +2,7 @@ import { useStore } from '../state/store';
 import Viewport from './Viewport';
 import MprModule from './MprModule';
 import VrtModule from './VrtModule';
+import CenterlineModule from './centerline/CenterlineModule';
 
 export default function ViewportGrid() {
   const gridIds = useStore((s) => s.gridIds);
@@ -9,6 +10,9 @@ export default function ViewportGrid() {
   const maximized = useStore((s) => s.maximized);
   const mpr = useStore((s) => s.mpr);
   const vrt = useStore((s) => s.vrt);
+
+  const centerline = useStore((s) => s.centerline);
+  if (centerline) return <CenterlineModule state={centerline} />;
 
   // MPR module — three orthogonal planes in its own viewport
   if (mpr) return <MprModule />;

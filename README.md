@@ -116,7 +116,7 @@ of an open group to collapse it again. The old caption row is gone.
 | **Image** | Presets ▾ · Invert · Color ▾ · **│** · Overlay ▾ (text overlay, ruler, markers) · Tags |
 | **Transform** | Rotate (drag tool) · Transform ▾ (flip H/V, rotate 90° left/right, 180°, reset) · Reset |
 | **Series** | Cine ▾ · Sync ▾ |
-| **3D · Compare** | **MPR** (four-plane MPR workspace, `M`) · **VRT** (3D volume rendering, `Shift+V`) · **DSA ▾** (click = on / off; arrow = mask choice and pixel shift) · Compare ▾ (PET-CT fusion, pre/post-contrast subtraction) |
+| **3D · Compare** | **MPR** (four-plane MPR workspace, `M`) · **VRT** (3D volume rendering, `Shift+V`) · **Centerline** (CTA vessel paths, `Shift+C`) · **DSA ▾** (click = on / off; arrow = mask choice and pixel shift) · Compare ▾ (PET-CT fusion, pre/post-contrast subtraction) |
 | **App** | Browser · Layout ▾ · Full screen · Settings · Help |
 
 A small **triangle at the far right of the bar** folds the entire toolbar away, leaving a
@@ -255,9 +255,7 @@ are both "bright", and a fixed threshold always leaves a grey rind of partial-vo
 volume is **edge-segmented** instead:
 
 1. **Seed** — voxels at or above the **threshold** are cortical bone. Connected dense regions smaller than **min size**
-   (default 100 mm³) are kept (calcifications, stents, clips). A morphological **opening** of **Vessel** radius
-   (default 2 mm) then removes bright structures too thin to be bone — contrast-filled vessels, which are bright like
-   cortical bone but tubular, while thick bone survives intact.
+   (default 100 mm³) are kept (calcifications, stents, clips). **Vessel** radius (default 1 mm) rejects thin bright structures before growth: a distance-transform core keeps seed voxels near a sufficiently thick component and drops isolated thin vessel-like regions, while preserving the surrounding bone shell.
 2. **Grow** — the seed is grown through the band (100 HU … threshold) but only across voxels whose local gradient
    magnitude passes an **Edge** sensitivity test. The bone/soft-tissue interface is one of the sharpest edges in a CT,
    so the growth stops at the gradient ridge — the anatomical bone margin — instead of a fixed offset. **Edge** 0 → only
@@ -266,15 +264,12 @@ volume is **edge-segmented** instead:
    away) fills pinholes and the gutters between adjacent bones (ribs, vertebrae) so the removed shell is contiguous.
 4. **Leak guard** — band-grown regions not connected to real bone (partial-volume shell bleeding into a vessel or the
    table) are severed by a flood-fill from the seed; the seed itself is always preserved.
-5. **Seal** — before hole-filling, a morphological **closing** (dilate then erode, **not** constrained by the HU band,
-   **Seal** default 6 mm) bridges the gaps in the cortex ring. Real foramina, vascular channels and air pockets sit
-   *below* the band, so a band-constrained dilation cannot cross them and the hole-fill's border flood leaks through
-   into the marrow cavity, marking it "outside". The closing bridges gaps smaller than the radius regardless of their
-   HU (the erode restores the boundary, so soft tissue is not eaten), making the marrow truly enclosed.
-6. **Fill holes** — the marrow cavity (and any enclosed trabecular bone) inside the sealed cortex is low HU (below the
-   band), so the growth never reaches it. A flood-fill from the volume borders through the non-mask voxels marks
-   everything outside; any non-mask voxel not reached is enclosed by bone and is filled. This captures the **whole
-   bone — cortex shell plus marrow** — not just the shell, so the inner cavity is removed too.
+5. **Seal** — before hole-filling, a morphological **closing** (dilate then erode, **Seal** default 6 mm) bridges
+   small gaps in the cortex ring, using only voxels in the 100-HU-to-threshold band. Voxels below 100 HU stay excluded,
+   and bright structures above the threshold remain protected.
+6. **Fill holes** — a flood-fill from the volume borders identifies enclosed cavities; only enclosed voxels in the
+   100-HU-to-threshold band are added. This can recover in-band marrow enclosed by cortex while leaving very low-HU
+   soft tissue untouched.
 
 **Margin** (default 2 mm) is a hard cap on how far the growth may reach past the seed. The removed voxels are replaced by
 soft-tissue density, so surfaces stay closed. The mask is applied to the VRT as a single *Bone removal* cut and is
@@ -320,11 +315,16 @@ All of these are remembered between sessions; **Reset rendering settings** resto
 the curve and window apply to the current series only. The scissors work in both projections and cuts
 stay in the volume when you change the preset.
 
-## 4b. Vessel analysis
+## 4b. Vessel centerline (CTA)
 
-The legacy Vessel Analysis implementation remains in `src/vessel/`, but it is no longer part of the viewer runtime.
-It is excluded from the compiled `dist/index.html` and standalone HTML deliverables. The `tests/vessel.test.mjs`
-script checks that all three artifacts omit the module and that the standalone copies match the build.
+Open **Centerline** from **3D · Compare** or press `Shift+C` with a CT series selected. The module loads the original calibrated stack, independently of the display LUT and VRT cuts. It requires grayscale CT with pixel spacing, orientation, and a uniformly spaced stack of parallel slices; unsupported or missing geometry is rejected rather than used for millimetre measurements.
+
+* Choose **Seed** and click inside contrast-filled lumen in any MPR plane. The image-based tracker estimates the local lumen scale and follows the vessel in both directions. For a bounded path, click **End point** and select a second point in the same connected lumen; the guided search stops if it cannot find a connected route.
+* **Navigate** to inspect a branch. The synchronized axial, coronal, and sagittal views are accompanied by an equivalent-diameter vessel model, perpendicular section, straightened curved planar reformat (CPR), and diameter profile. Select, hide, remove, re-track, trim, or undo branch edits in the side panel; findings and the current station update with navigation.
+* HU limits and maximum diameter can be adjusted in the panel. Exports include per-station CSV for the selected branch and JSON for all branches and findings, with patient LPS millimetres and zero-based voxel coordinates. `←` / `→` navigate by 1 mm (Shift: 10 mm); `Home` / `End` move to a branch endpoint. `Escape` steps out of the current action, and `Shift+C` exits.
+* The synthetic demo CT includes automatically tracked example vessels. They are example seeds, not stored/precomputed paths; their lengths or findings are not clinical reference values.
+
+This is an offline, image-based exploratory implementation. It is **not** the trained reinforcement-learning model described in the accompanying paper, has not been clinically validated, and is **not for diagnostic use**. HU thresholds, seed placement, partial volume, nearby branches, motion, and the scan boundary can affect the contour and path; verify all results against the source images. Exported metrics are estimates and not a diagnosis or treatment recommendation.
 
 ## 5. Development
 
@@ -334,6 +334,8 @@ npm run build    # package for distribution
 npm run preview  # serve the built file locally
 
 node tests/viewer-algorithms.test.mjs # curved MPR, physical brush, VRT mask replacement and ray-picking
+node tests/centerline.test.mjs        # calibrated tracking, measurements, guided paths, closed loops and trimming
+node tests/centerline-ui.test.mjs     # browser workflow, synchronized views, exports and branch edits (Playwright)
 node tests/vrt.test.mjs              # VRT feature tests against dist/ (needs Playwright)
 node tests/dsa-oblique.test.mjs      # DSA, pixel shift and oblique MPR tests
 node tests/bone.test.mjs             # smart bone removal: synthetic volumes + UI on the demo CT

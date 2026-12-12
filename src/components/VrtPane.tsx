@@ -91,7 +91,7 @@ export default function VrtPane() {
   const series = findSeries(studies, vrt.seriesUid);
   const meta = series?.images[0]?.inst.meta;
   const hist = useMemo(() => (vol ? volumeHistogram(vol) : null), [vol]);
-  const maxBoneThreshold = vol ? Math.max(300, Math.min(1500, Math.ceil(vol.max / 5) * 5)) : 1500;
+  const maxBoneThreshold = vol ? Math.max(1500, Math.min(3000, Math.ceil(vol.max / 5) * 5)) : 1500;
 
   const patchCfg = useCallback(
     (patch: Partial<typeof VRT_DEFAULTS>) => setCfg((current) => ({ ...current, ...patch })),

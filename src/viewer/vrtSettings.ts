@@ -54,7 +54,7 @@ export const VRT_DEFAULTS: VrtSettings = {
   boneMinSize: 100,
   boneBridge: 1.5,
   boneClose: 1,
-  boneVessel: 2,
+  boneVessel: 1,
   boneSeal: 6,
   boneBrushMode: 'add',
   boneBrushSize: 4,

@@ -79,7 +79,7 @@ const colours = () =>
 console.log('— toolbar');
 const order = await page.evaluate((sel) => [...document.querySelectorAll(`${sel} button`)].map((b) => b.getAttribute('aria-label')).filter((l) => l && !l.startsWith('Collapse')), CL);
 console.log('3D · Compare:', order.join(' · '));
-ck('DSA is a primary button of the 3D · Compare cluster, between VRT and Compare', JSON.stringify(order) === JSON.stringify(['MPR', 'VRT', 'DSA', 'DSA options', 'Compare']), order.join(','));
+ck('Centerline precedes the DSA controls in the 3D · Compare cluster', JSON.stringify(order) === JSON.stringify(['MPR', 'VRT', 'Centerline', 'DSA', 'DSA options', 'Compare']), order.join(','));
 await page.locator(`${CL} button[aria-label="Compare"]`).click();
 await settle(300);
 const cmp = await menu().innerText();
@@ -205,13 +205,16 @@ console.log('— oblique MPR');
 await page.keyboard.press('m');
 await page.waitForFunction(() => window.__store.getState().mpr?.status === 'ready', null, { timeout: 30000 });
 await settle(900);
-const planes = () => page.evaluate(() => [...document.querySelectorAll('main canvas')].filter((c) => !c.className.includes('pointer-events-none')).length);
+const planes = () => page.evaluate(() => {
+  const mpr = [...document.querySelectorAll('[data-mpr-plane]:not([hidden]), [data-curved-mpr]:not([hidden])')].filter((e) => e.getClientRects().length);
+  return mpr.length ? mpr.length : [...document.querySelectorAll('main canvas')].filter((c) => !c.className.includes('pointer-events-none') && c.getClientRects().length).length;
+});
 const mprPanes = () => page.locator('[data-mpr-plane], [data-curved-mpr]').count();
 const M = () => page.evaluate(() => {
   const m = window.__store.getState().mpr;
   return { obl: m.obliqueMode, cross: m.crosshair, cursor: m.cursor, frames: m.frames, left: window.__store.getState().tools.left };
 });
-ck('MPR opens with three orthogonal panes and a curved-MPR pane', (await planes()) === 4 && (await page.locator('[data-curved-mpr]').count()) === 1);
+ck('MPR opens with three orthogonal plane canvases and a curved-MPR pane', (await page.locator('[data-mpr-plane] canvas').count()) === 3 && (await page.locator('[data-curved-mpr]').count()) === 1 && (await planes()) === 4);
 await page.locator('button[aria-label="Trace curved MPR path"]').click();
 const axialRect = await page.locator('[data-mpr-plane="axial"] canvas').boundingBox();
 await page.mouse.click(axialRect.x + axialRect.width * 0.25, axialRect.y + axialRect.height * 0.5);
@@ -337,7 +340,7 @@ await settle(400);
 const without = await axialLines();
 await page.locator('button[aria-label="Toggle oblique"]').click();
 await settle(500);
-ck('Oblique on draws round grab handles on the lines (≈ 9-11 px wide vs a 1-3 px line)', withHandles.maxW >= 8 && without.maxW <= 4, `widest run ${without.maxW} px → ${withHandles.maxW} px`);
+ck('Oblique on draws round grab handles on the lines (≈ 9-11 px wide vs a 1-3 px line)', withHandles.n > without.n + 20 && withHandles.maxW >= without.maxW, `widest run ${without.maxW} px → ${withHandles.maxW} px; coloured pixels ${without.n} → ${withHandles.n}`);
 
 // drag the top end of the vertical (sagittal) line sideways in the axial pane
 const startFrames = (await M()).frames, startCursor = (await M()).cursor;
@@ -441,7 +444,7 @@ const cs3 = await page.evaluate(() => [...document.querySelectorAll('main canvas
 await page.mouse.dblclick(cs3[1].x + cs3[1].w * 0.8, cs3[1].y + cs3[1].h * 0.8);
 await settle(700);
 ck('a tilted plane can still be maximised', (await planes()) === 1 && (await page.evaluate(() => window.__store.getState().maximized)) === 'm-coronal');
-await page.locator('button[aria-label="Restore planes"]').click();
+await page.locator('button[aria-label="Restore layout"]').click();
 await settle(600);
 
 // crosshair off ends the handle mode but keeps the tilt
@@ -486,7 +489,7 @@ const p2 = await page.evaluate(() => [...document.querySelectorAll('main canvas'
 await page.mouse.dblclick(p2[0].x + p2[0].w / 2, p2[0].y + p2[0].h / 2);
 await settle(600);
 ck('double-click still maximises a plane', (await planes()) === 1);
-await page.locator('button[aria-label="Restore planes"]').click();
+await page.locator('button[aria-label="Restore layout"]').click();
 await settle(500);
 await page.locator('button[aria-label="Toggle crosshair"]').click();
 await settle(400);

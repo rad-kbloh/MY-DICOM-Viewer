@@ -30,6 +30,7 @@ const TOOL_KEYS: Record<string, ToolId> = {
 export default function App() {
   const fileRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
+  const centerline = useStore((s) => !!s.centerline);
   const panel = useStore((s) => s.ui.panel);
   const studies = useStore((s) => s.studies);
   const busy = useStore((s) => s.ui.busy);
@@ -62,7 +63,7 @@ export default function App() {
       const el = e.target as HTMLElement;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
       const s = useStore.getState();
-      if (s.ui.dialog || s.ui.textDialog) return;
+      if (s.ui.dialog || s.ui.textDialog || s.centerline) return;
       const id = s.activeId;
       const k = e.key;
       const lk = k.toLowerCase();
@@ -104,6 +105,7 @@ export default function App() {
       else if (lk === 'r') s.rotateBy(id, e.shiftKey ? -90 : 90);
       else if (lk === 't') s.openDialog('tags');
       else if (lk === 'm') void (s.mpr ? s.exitMpr() : s.enterMpr());
+      else if (lk === 'c' && e.shiftKey) void s.enterCenterline();
       else if (lk === 'c' && s.mpr) s.setMprCrosshair(!s.mpr.crosshair);
       else if (lk === 'f') {
         if (!document.fullscreenElement) void document.documentElement.requestFullscreen?.();
@@ -133,6 +135,7 @@ export default function App() {
     e.preventDefault();
     dragDepth.current = 0;
     setDragging(false);
+    if (centerline) return useStore.getState().toast('Exit centerline to open a new series.');
     const files = await filesFromDrop(e.dataTransfer);
     void loadFiles(files);
   };
@@ -153,9 +156,9 @@ export default function App() {
     >
       <input ref={fileRef} type="file" multiple className="hidden" onChange={onPick} />
       <input ref={folderRef} type="file" multiple className="hidden" onChange={onPick} {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} />
-      <Toolbar />
+      {!centerline && <Toolbar />}
       <div className="flex min-h-0 flex-1">
-        {panel && <ThumbnailPanel />}
+        {panel && !centerline && <ThumbnailPanel />}
         <main className="relative min-w-0 flex-1">
           <ViewportGrid />
           {studies.length === 0 && !busy && (
