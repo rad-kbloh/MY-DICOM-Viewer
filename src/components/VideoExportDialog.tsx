@@ -7,7 +7,7 @@ import { defaultWindow, renderFrame } from '../viewer/render';
 import { planeDims, sliceFrame } from '../viewer/volume';
 import { isRotated } from '../viewer/oblique';
 import type { EncoderSupport, VideoExportOptions, VideoFormat, VideoExportResult } from '../viewer/videoExport';
-import { exportVideo, probeEncoders, videoFileName, videoFormatSupported, VideoExportAborted } from '../viewer/videoExport';
+import { exportVideo, probeEncoders, videoFileName, videoFormatLabel, videoFormatSupported, VideoExportAborted } from '../viewer/videoExport';
 import { Btn, Dialog } from './ui';
 
 const FPS_OPTIONS = Array.from({ length: 30 }, (_, index) => index + 1);
@@ -39,9 +39,10 @@ export default function VideoExportDialog() {
 
   const [support, setSupport] = useState<EncoderSupport | null>(null);
   const [format, setFormat] = useState<VideoFormat>('mp4-h264');
-  const [fps, setFps] = useState(15);
-  const [quality, setQuality] = useState(75);
+  const [fps, setFps] = useState(5);
+  const [quality, setQuality] = useState(80);
   const [maxDim, setMaxDim] = useState(0);
+  const [anonymize, setAnonymize] = useState(true);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const abortRef = useRef(false);
@@ -51,10 +52,6 @@ export default function VideoExportDialog() {
     probeEncoders().then((result) => {
       if (!alive) return;
       setSupport(result);
-      setFormat((current) => {
-        if (videoFormatSupported(result, current)) return current;
-        return FORMAT_OPTIONS.find((option) => videoFormatSupported(result, option.value))?.value ?? current;
-      });
     }).catch(() => {
       if (alive) setSupport(EMPTY_SUPPORT);
     });
@@ -100,7 +97,7 @@ export default function VideoExportDialog() {
         shouldAbort: () => abortRef.current,
       };
       const result: VideoExportResult = await exportVideo(opts);
-      download(result.blob, videoFileName(`${patientName}_${seriesName}`, fps, result.ext));
+      download(result.blob, videoFileName(`${patientName}_${seriesName}`, fps, result.ext, anonymize));
       const mb = (result.blob.size / 1048576).toFixed(2);
       const note = result.ext !== (format === 'webm' ? 'webm' : 'mp4') ? ` (saved as ${result.ext.toUpperCase()})` : '';
       useStore.getState().toast(`Saved ${result.ext.toUpperCase()} · ${result.width}×${result.height} · ${result.frames} frames · ${mb} MB · ${result.method}${note}`, 'success');
@@ -132,7 +129,7 @@ export default function VideoExportDialog() {
 
   const selectedSupport = support && videoFormatSupported(support, format);
   const label = 'text-[11.5px] text-gray-400';
-  const selectClass = 'mt-0.5 h-[27px] w-full rounded-sm border border-[#4a5260] bg-[#1f2329] px-1.5 text-[12.5px] text-gray-100 outline-none focus:border-[#3d8bfd]';
+  const selectClass = 'mt-0.5 h-[27px] w-full rounded-sm border border-[#4a5260] bg-[#1f2329] px-1.5 text-[12.5px] text-gray-100 outline-none focus:border-[#3d8bfd] disabled:cursor-not-allowed disabled:opacity-60';
   const selectedChoice = format === 'mp4-h264' ? support?.h264 : format === 'mp4-h265' ? support?.h265 : format === 'mp4-av1' ? support?.av1 : null;
 
   return (
@@ -163,48 +160,48 @@ export default function VideoExportDialog() {
         </div>
 
         <div>
-          <div className={label}>Format</div>
-          <div className="mt-1 grid grid-cols-2 gap-2">
+          <label className={`block ${label}`} htmlFor="video-export-format">Video format</label>
+          <select
+            id="video-export-format"
+            className={selectClass}
+            value={format}
+            disabled={running}
+            onChange={(event) => setFormat(event.target.value as VideoFormat)}
+          >
             {FORMAT_OPTIONS.map((option) => {
               const available = support ? videoFormatSupported(support, option.value) : true;
-              const active = format === option.value;
               return (
-                <button
-                  key={option.value}
-                  disabled={!available}
-                  onClick={() => setFormat(option.value)}
-                  className={`rounded-sm border px-2 py-1.5 text-left text-[12.5px] disabled:cursor-not-allowed disabled:opacity-45 ${
-                    active ? 'border-[#3d8bfd] bg-[#3d8bfd]/20 text-white' : 'border-[#4a5260] bg-[#363c46] text-gray-300 hover:bg-[#4a5260]'
-                  }`}
-                >
-                  <b>{option.title}</b>
-                  <div className="text-[10.5px] text-gray-400">{available ? option.detail : 'not supported by this browser'}</div>
-                </button>
+                <option key={option.value} value={option.value} disabled={support !== null && !available}>
+                  {option.title}{support && !available ? ' — not supported' : ''}
+                </option>
               );
             })}
-          </div>
+          </select>
           {!support && <p className="mt-1.5 text-[11px] text-gray-500">Checking browser codec support…</p>}
           {support && !selectedSupport && (
             <p className="mt-1.5 flex items-start gap-1.5 text-[11px] leading-snug text-amber-400/90">
               <AlertTriangle size={13} className="mt-0.5 shrink-0" />
-              No supported encoder was found. Try a different browser or choose another format.
+              {videoFormatLabel(format)} is not supported by this browser. Choose an available format.
             </p>
           )}
-          {support && selectedChoice?.method === 'mediarecorder' && (
-            <p className="mt-1.5 text-[11px] text-gray-500">Using the browser's MediaRecorder encoder for this format.</p>
+          {support && selectedSupport && (
+            <p className="mt-1.5 text-[11px] text-gray-500">
+              {FORMAT_OPTIONS.find((option) => option.value === format)?.detail}
+              {selectedChoice?.method === 'mediarecorder' ? " · Using the browser's MediaRecorder encoder." : ''}
+            </p>
           )}
         </div>
 
         <div className="grid grid-cols-2 gap-3">
           <label className={label}>
             Frame rate
-            <select className={selectClass} value={fps} onChange={(event) => setFps(+event.target.value)}>
+            <select className={selectClass} value={fps} disabled={running} onChange={(event) => setFps(+event.target.value)}>
               {FPS_OPTIONS.map((value) => <option key={value} value={value}>{value} fps</option>)}
             </select>
           </label>
           <label className={label}>
             Resolution
-            <select className={selectClass} value={maxDim} onChange={(event) => setMaxDim(+event.target.value)}>
+            <select className={selectClass} value={maxDim} disabled={running} onChange={(event) => setMaxDim(+event.target.value)}>
               {SIZE_OPTIONS.map((size) => <option key={size.value} value={size.value}>{size.label}</option>)}
             </select>
           </label>
@@ -215,6 +212,7 @@ export default function VideoExportDialog() {
           <input
             className="mt-1 w-full accent-[#3d8bfd]"
             type="range"
+            disabled={running}
             min={10}
             max={100}
             step={1}
@@ -224,6 +222,25 @@ export default function VideoExportDialog() {
           />
           <span className="flex justify-between text-[10px] text-gray-500"><span>Smaller file</span><span>Higher quality</span></span>
         </label>
+
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-sm border border-[#3c434e] bg-[#262b33] px-2.5 py-2">
+          <span>
+            <b className="block text-[12.5px] text-gray-100">Anonymize output filename</b>
+            <span className="text-[10.5px] text-gray-400">Use a generic name instead of patient and series identifiers</span>
+          </span>
+          <input
+            className="h-4 w-4 shrink-0 accent-[#3d8bfd]"
+            type="checkbox"
+            checked={anonymize}
+            disabled={running}
+            onChange={(event) => setAnonymize(event.target.checked)}
+            aria-label="Anonymize video filename"
+          />
+        </label>
+        <p className="flex items-start gap-1.5 text-[10.5px] leading-snug text-amber-400/90">
+          <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+          Anonymization does not remove identifiers burned into image pixels; review frames before sharing.
+        </p>
 
         {running && (
           <div>
