@@ -229,7 +229,7 @@ function zipName(value: string): string {
     .slice(0, 120) || 'instance';
 }
 
-function makeZip(files: Array<{ name: string; bytes: Uint8Array }>): Blob {
+export function makeDicomZip(files: Array<{ name: string; bytes: Uint8Array }>): Blob {
   const encoder = new TextEncoder();
   const localParts: BlobPart[] = [];
   const centralParts: Uint8Array[] = [];
@@ -377,7 +377,7 @@ export async function exportDicomArchive(
   }
 
   checkAbort(shouldAbort);
-  return { blob: makeZip(files), files: files.length, frames: totalFrames };
+  return { blob: makeDicomZip(files), files: files.length, frames: totalFrames };
 }
 
 /** A stable, PHI-free archive name when anonymization is enabled. */
