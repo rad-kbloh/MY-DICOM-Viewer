@@ -26,14 +26,15 @@ Only needed if you change the source:
 ```bash
 npm install      # first time only
 npm run build
-cp dist/index.html WebDICOM-Viewer.html   # refresh the root copy
+cp dist/index.html WebDICOM-Viewer.html   # refresh the download copy
+cp dist/index.html WebDICOM-Viewer         # refresh the extensionless legacy copy
 ```
 
 Output:
 
 ```
-dist/index.html          1.22 MB  (374 KB gzipped)   ← build output
-WebDICOM-Viewer.html     1.22 MB                     ← identical copy for download
+dist/index.html          2.18 MB  (613 KB gzipped)   ← build output
+WebDICOM-Viewer.html     2.18 MB                     ← identical copy for download
 ```
 
 Or run `./build-package.sh`, which builds, refreshes the root copy and re-creates

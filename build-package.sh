@@ -9,8 +9,9 @@ echo "── npm install (skipped when node_modules exists)"
 echo "── building"
 npm run build
 
-echo "── refreshing WebDICOM-Viewer.html"
+echo "── refreshing standalone viewer copies"
 cp dist/index.html WebDICOM-Viewer.html
+cp dist/index.html WebDICOM-Viewer
 
 echo "── packing webdicom-viewer.zip"
 rm -f webdicom-viewer.zip
