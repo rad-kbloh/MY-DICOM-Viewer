@@ -2,7 +2,7 @@ import { createContext, useContext, useLayoutEffect, useRef, useState } from 're
 import type { ReactNode } from 'react';
 import {
   Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Blend, Box, ChevronDown, ChevronUp, ChevronsUpDown, Circle, CircleHelp, Contrast, Copy, Crosshair, Cuboid, Database, Download,
-  Droplets, Eye, FilePlus2, FileText, Film, FlipHorizontal2, FlipVertical2, FolderOpen, FolderPlus, Image as ImageIcon, Layers, LayoutGrid,
+  Droplets, Eye, FilePlus2, FileText, Film, FlipHorizontal2, FlipVertical2, FolderOpen, FolderPlus, GitBranch, Image as ImageIcon, Layers, LayoutGrid,
   Link2, Maximize, Minimize, Minus, MousePointer2, Move, MoveUpRight, Palette, PanelLeft, Pause, Pencil, Pentagon, Play, Paintbrush,
   RefreshCw, Rotate3d, RotateCcw, RotateCw, Ruler, Search, Send, Settings, SlidersHorizontal, Spline, Square, Target, Trash2,
   TriangleRight, Type, UserPen, ZoomIn,
@@ -486,6 +486,7 @@ export default function Toolbar() {
   const setCine = useStore((s) => s.setCine);
   const mpr = useStore((s) => s.mpr);
   const vrt = useStore((s) => s.vrt);
+  const vessel = useStore((s) => s.vessel);
   const panel = useStore((s) => s.ui.panel);
   const activeId = useStore((s) => s.activeId);
   const vp = useStore((s) => s.viewports[s.activeId]);
@@ -579,7 +580,7 @@ export default function Toolbar() {
   }, [compact, mpr, layout.cols, layout.rows, expanded, hidden]);
 
   const st = () => useStore.getState();
-  const noImage = !vp?.seriesUid && !vp?.mprPlane;
+  const noImage = !vp?.seriesUid && !vp?.mprPlane && !vessel;
   const stackOnly = !vp?.seriesUid || !!vp?.mprPlane; // features that work on a plain series, not on MPR planes
   const transformed = !!vp && (vp.flipH || vp.flipV || ((vp.rotation % 360) + 360) % 360 !== 0);
   const studying = useStore((s) => s.studies);
@@ -906,6 +907,13 @@ export default function Toolbar() {
           active={!!vrt}
           onClick={() => (vrt ? st().exitVrt() : st().enterVrt())}
           disabled={noImage && !vrt}
+        />
+        <TBtn
+          icon={GitBranch}
+          label="Vessel"
+          title="Vessel analysis — centerline/CPR, diameter profile, findings and stent planning"
+          active={!!vessel}
+          onClick={() => (vessel ? st().exitVesselAnalysis() : void st().enterVesselAnalysis())}
         />
         <Dropdown
           minWidth={300}

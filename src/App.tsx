@@ -84,6 +84,7 @@ export default function App() {
       else if (k === 'Escape') {
         if (s.drawing) s.cancelDrawing();
         else if (s.maximized) s.toggleMaximize(s.maximized);
+        else if (s.vessel) s.exitVesselAnalysis();
       } else if (k === 'Enter') {
         if (s.drawing) s.finishDrawing();
       } else if (k === 'Delete') {

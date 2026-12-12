@@ -2,6 +2,7 @@ import { useStore } from '../state/store';
 import Viewport from './Viewport';
 import MprModule from './MprModule';
 import VrtModule from './VrtModule';
+import VesselAnalysisModule from './VesselAnalysisModule';
 
 export default function ViewportGrid() {
   const gridIds = useStore((s) => s.gridIds);
@@ -9,12 +10,16 @@ export default function ViewportGrid() {
   const maximized = useStore((s) => s.maximized);
   const mpr = useStore((s) => s.mpr);
   const vrt = useStore((s) => s.vrt);
+  const vessel = useStore((s) => s.vessel);
 
   // MPR module — three orthogonal planes in its own viewport
   if (mpr) return <MprModule />;
 
   // VRT module — volume rendering in its own viewport
   if (vrt) return <VrtModule />;
+
+  // Vessel analysis module — CPR / diameter profile / findings / stent planning
+  if (vessel) return <VesselAnalysisModule />;
 
   // single-viewport maximisation (a regular grid viewport blown up)
   if (maximized && gridIds.includes(maximized)) {
