@@ -70,6 +70,12 @@ export interface CenterlineState extends VolumeState {
   cursor: Cursor;
 }
 
+export interface ReformatState extends VolumeState {
+  viewportId: string;
+  plane: Plane;
+  index: number;
+}
+
 export interface MprState extends VolumeState {
   cursor: Cursor;
   slab: { n: number; mode: SlabMode };
@@ -191,6 +197,7 @@ interface Store {
   cine: { playing: boolean; fps: number; mode: 'loop' | 'bounce'; dir: 1 | -1 };
   sync: { scroll: 'off' | 'position' | 'index'; wl: boolean; view: boolean };
   mpr: MprState | null;
+  reformat: ReformatState | null;
   vrt: VrtState | null;
   centerline: CenterlineState | null;
   /** shared bone mask: segmentation/removal settings live in VRT; MPR can make optional fine edits */
@@ -258,6 +265,11 @@ interface Store {
   enterCenterline: () => Promise<void>;
   exitCenterline: () => void;
   enterMpr: () => Promise<void>;
+  enterReformat: (plane: Plane) => Promise<void>;
+  exitReformat: () => void;
+  setReformatPlane: (plane: Plane) => void;
+  setReformatIndex: (index: number) => void;
+  scrollReformat: (delta: number) => void;
   enterVrt: () => Promise<void>;
   exitMpr: () => void;
   exitVrt: () => void;
@@ -304,6 +316,7 @@ const stubInfo = (p: SmartBoneParams): SmartBoneInfo => ({
 });
 
 let centerlineRequest = 0;
+let reformatRequest = 0;
 let boneRunToken = 0;
 const newBoneState = (params: SmartBoneParams = { ...SMART_BONE_DEFAULTS }): BoneState => ({
   seriesUid: null,
@@ -335,6 +348,7 @@ export const useStore = create<Store>()((set, get) => ({
   cine: { playing: false, fps: 12, mode: 'loop', dir: 1 },
   sync: { scroll: 'position', wl: false, view: false },
   mpr: null,
+  reformat: null,
   vrt: null,
   centerline: null,
   bone: null,
@@ -370,7 +384,7 @@ export const useStore = create<Store>()((set, get) => ({
     clearVolumeCache();
     const viewports: Record<string, VP> = {};
     for (const id of Object.keys(get().viewports)) viewports[id] = newVP(id);
-    set({ studies: [], viewports, annotations: {}, selected: null, drawing: null, mpr: null, vrt: null, centerline: null, bone: null, maximized: null, cine: { ...get().cine, playing: false } });
+    set({ studies: [], viewports, annotations: {}, selected: null, drawing: null, mpr: null, reformat: null, vrt: null, centerline: null, bone: null, maximized: null, cine: { ...get().cine, playing: false } });
   },
 
   setLayout: (rows, cols) => {
@@ -507,6 +521,10 @@ export const useStore = create<Store>()((set, get) => ({
     const s = get();
     const vp = s.viewports[id];
     if (!vp) return;
+    if (s.reformat?.viewportId === id) {
+      get().setReformatIndex(idx);
+      return;
+    }
     if (vp.mprPlane) {
       const m = s.mpr;
       if (!m?.volume) return;
@@ -572,6 +590,10 @@ export const useStore = create<Store>()((set, get) => ({
     const s = get();
     const vp = s.viewports[id];
     if (!vp) return;
+    if (s.reformat?.viewportId === id) {
+      get().setReformatIndex(s.reformat.index + delta);
+      return;
+    }
     let count = 0;
     let cur = vp.index;
     if (vp.mprPlane) {
@@ -835,12 +857,73 @@ export const useStore = create<Store>()((set, get) => ({
   },
   exitCenterline: () => set({ centerline: null }),
 
+  // ── Reformat module ────────────────────────────────────────────────────────────────────
+  // Independent orthogonal reformat workspace; it does not enter or mutate MPR state.
+  enterReformat: async (plane) => {
+    const s = get();
+    if (s.centerline) return;
+    const sourceUid = s.mpr?.seriesUid ?? s.vrt?.seriesUid ?? s.viewports[s.activeId]?.seriesUid ??
+      s.gridIds.map((id) => s.viewports[id]?.seriesUid).find(Boolean) ?? null;
+    const series = findSeries(s.studies, sourceUid);
+    if (!series) return s.toast('Load a series first to use Reformat.', 'error');
+    const viewportId = s.gridIds.find((id) => s.viewports[id]?.seriesUid === series.uid) ?? s.activeId;
+    if (s.reformat?.seriesUid === series.uid && s.reformat.viewportId === viewportId && s.reformat.volume) {
+      get().setReformatPlane(plane);
+      return;
+    }
+    if (s.mpr) s.exitMpr();
+    if (s.vrt) s.exitVrt();
+    const request = ++reformatRequest;
+    set({
+      reformat: { seriesUid: series.uid, viewportId, status: 'loading', progress: 0, volume: null, plane, index: 0 },
+      activeId: viewportId,
+      cine: { ...get().cine, playing: false },
+    });
+    try {
+      const volume = await getVolume(series, (progress) => {
+        const current = get().reformat;
+        if (!current || request !== reformatRequest) throw new DOMException('Cancelled', 'AbortError');
+        set({ reformat: { ...current, progress } });
+      });
+      const current = get().reformat;
+      if (!current || request !== reformatRequest) return;
+      const count = planeDims(volume, plane).count;
+      set({ reformat: { ...current, status: 'ready', progress: 1, volume, index: Math.floor(count / 2) } });
+    } catch (error) {
+      if (!get().reformat || request !== reformatRequest) return;
+      set({ reformat: null });
+      get().toast(`Reformat failed: ${(error as Error).message}`, 'error');
+    }
+  },
+  exitReformat: () => {
+    reformatRequest++;
+    set({ reformat: null });
+  },
+  setReformatPlane: (plane) => set((s) => {
+    if (!s.reformat?.volume) return s;
+    const count = planeDims(s.reformat.volume, plane).count;
+    return { reformat: { ...s.reformat, plane, index: Math.floor(count / 2) } };
+  }),
+  setReformatIndex: (index) => set((s) => {
+    const r = s.reformat;
+    if (!r?.volume) return s;
+    const count = planeDims(r.volume, r.plane).count;
+    return { reformat: { ...r, index: Math.max(0, Math.min(count - 1, Math.round(index))) } };
+  }),
+  scrollReformat: (delta) => set((s) => {
+    const r = s.reformat;
+    if (!r?.volume) return s;
+    const count = planeDims(r.volume, r.plane).count;
+    return { reformat: { ...r, index: Math.max(0, Math.min(count - 1, r.index + Math.sign(delta))) } };
+  }),
+
   // ── MPR module ────────────────────────────────────────────────────────────────────────
   // Opens the MPR module: three orthogonal planes (axial / coronal / sagittal) in its own
   // viewport. The bone mask is segmented here and can be painted with the brush.
   enterMpr: async () => {
     const s = get();
     if (s.mpr || s.centerline) return;
+    if (s.reformat) get().exitReformat();
     if (s.vrt) get().exitVrt(); // leaving VRT first so the viewports are clean
     let vp = s.viewports[s.activeId];
     if (!vp?.seriesUid) vp = s.gridIds.map((id) => s.viewports[id]).find((v) => v.seriesUid) as VP;
@@ -903,6 +986,7 @@ export const useStore = create<Store>()((set, get) => ({
   enterVrt: async () => {
     const s = get();
     if (s.vrt || s.centerline) return;
+    if (s.reformat) get().exitReformat();
     if (s.mpr) get().exitMpr(); // leaving MPR first so the viewports are clean
     let vp = s.viewports[s.activeId];
     if (!vp?.seriesUid) vp = s.gridIds.map((id) => s.viewports[id]).find((v) => v.seriesUid) as VP;

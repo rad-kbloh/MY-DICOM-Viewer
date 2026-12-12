@@ -14,7 +14,7 @@ export default function ViewportGrid() {
   const centerline = useStore((s) => s.centerline);
   if (centerline) return <CenterlineModule state={centerline} />;
 
-  // MPR module — three orthogonal planes in its own viewport
+  // MPR module — linked orthogonal planes and curved MPR in its own viewport.
   if (mpr) return <MprModule />;
 
   // VRT module — volume rendering in its own viewport

@@ -1,9 +1,11 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Download, FileText } from 'lucide-react';
 import { useStore } from '../state/store';
 import { findSeries, findStudy } from '../dicom/library';
 import { dicomArchiveFileName, DicomExportAborted, exportDicomArchive } from '../dicom/export';
 import type { DicomExportCompression, DicomExportProgress } from '../dicom/export';
+import { exportReformatDicom } from '../dicom/reformatExport';
+import { planeDims } from '../viewer/volume';
 import { Btn, Dialog } from './ui';
 
 type ExportScope = 'series' | 'study';
@@ -11,8 +13,11 @@ type ExportScope = 'series' | 'study';
 export default function DicomExportDialog() {
   const close = () => useStore.getState().openDialog(null);
   const studies = useStore((state) => state.studies);
+  const activeId = useStore((state) => state.activeId);
   const viewport = useStore((state) => state.viewports[state.activeId]);
   const mpr = useStore((state) => state.mpr);
+  const reformat = useStore((state) => state.reformat);
+  const reformatActive = !!reformat && reformat.viewportId === activeId && reformat.status === 'ready' && !!reformat.volume;
   const activeSeriesUid = viewport?.mprPlane ? mpr?.seriesUid ?? null : viewport?.seriesUid ?? null;
   const series = findSeries(studies, activeSeriesUid);
   const study = series ? findStudy(studies, series.studyUid) : null;
@@ -27,12 +32,20 @@ export default function DicomExportDialog() {
   const seriesRefs = series?.images ?? [];
   const studyRefs = useMemo(() => study?.series.flatMap((item) => item.images) ?? [], [study]);
   const refs = scope === 'series' ? seriesRefs : studyRefs;
-  const frameCount = new Set(refs.map((ref) => ref.key)).size;
-  const fileCount = new Set(refs.map((ref) => ref.inst.id)).size;
+  const reformattedCount = reformatActive && reformat?.volume ? planeDims(reformat.volume, reformat.plane).count : 0;
+  const frameCount = reformatActive && scope === 'series' ? reformattedCount : new Set(refs.map((ref) => ref.key)).size;
+  const fileCount = reformatActive && scope === 'series' ? reformattedCount : new Set(refs.map((ref) => ref.inst.id)).size;
   const seriesCount = scope === 'series' ? (series ? 1 : 0) : study?.series.length ?? 0;
   const currentLabel = scope === 'series'
-    ? series?.description || series?.modality || 'Current series'
+    ? reformatActive ? `Reformat ${reformat?.plane}` : series?.description || series?.modality || 'Current series'
     : study?.description || 'Current study';
+
+  useEffect(() => {
+    if (reformatActive) {
+      setScope('series');
+      setCompression('uncompressed');
+    }
+  }, [reformatActive]);
 
   const download = (blob: Blob, filename: string) => {
     const anchor = document.createElement('a');
@@ -50,15 +63,29 @@ export default function DicomExportDialog() {
     setRunning(true);
     setProgress({ doneFiles: 0, totalFiles: fileCount, doneFrames: 0, totalFrames: frameCount });
     try {
-      const result = await exportDicomArchive(
-        refs,
-        { compression, anonymize },
-        setProgress,
-        () => abortRef.current,
-      );
-      download(result.blob, dicomArchiveFileName(`${study?.patientName || 'patient'}_${currentLabel}`, anonymize));
-      const mb = (result.blob.size / 1048576).toFixed(2);
-      useStore.getState().toast(`Saved ${result.files} DICOM object(s) · ${result.frames} frame(s) · ${mb} MB ZIP`, 'success');
+      if (reformatActive && reformat?.volume) {
+        const blob = await exportReformatDicom(
+          studies,
+          reformat.volume,
+          (done, total) => setProgress({ doneFiles: done, totalFiles: total, doneFrames: done, totalFrames: total }),
+          [reformat.plane],
+          anonymize,
+          () => abortRef.current,
+        );
+        download(blob, dicomArchiveFileName(`reformat_${reformat.plane}`, anonymize));
+        const mb = (blob.size / 1048576).toFixed(2);
+        useStore.getState().toast(`Saved ${reformattedCount} ${reformat.plane} DICOM image(s) · ${mb} MB ZIP`, 'success');
+      } else {
+        const result = await exportDicomArchive(
+          refs,
+          { compression, anonymize },
+          setProgress,
+          () => abortRef.current,
+        );
+        download(result.blob, dicomArchiveFileName(`${study?.patientName || 'patient'}_${currentLabel}`, anonymize));
+        const mb = (result.blob.size / 1048576).toFixed(2);
+        useStore.getState().toast(`Saved ${result.files} DICOM object(s) · ${result.frames} frame(s) · ${mb} MB ZIP`, 'success');
+      }
       close();
     } catch (error) {
       if (!(error instanceof DicomExportAborted) && (error as Error).name !== 'AbortError') {
@@ -110,10 +137,10 @@ export default function DicomExportDialog() {
             <legend className="mb-1 text-[11.5px] text-gray-400">Export scope</legend>
             <label className={optionClass(scope === 'series')}>
               <input className={`mt-0.5 ${radioClass}`} type="radio" name="dicom-export-scope" checked={scope === 'series'} onChange={() => setScope('series')} />
-              <span><b className="text-[12.5px] text-gray-100">Current series</b><span className="mt-0.5 block text-[10.5px] text-gray-400">{series.description || series.modality || 'Selected series'} · {series.images.length} frame(s)</span></span>
+              <span><b className="text-[12.5px] text-gray-100">Current series</b><span className="mt-0.5 block text-[10.5px] text-gray-400">{reformatActive ? `Reformatted ${reformat?.plane} plane · ${reformattedCount} image(s)` : `${series.description || series.modality || 'Selected series'} · ${series.images.length} frame(s)`}</span></span>
             </label>
-            <label className={optionClass(scope === 'study')}>
-              <input className={`mt-0.5 ${radioClass}`} type="radio" name="dicom-export-scope" checked={scope === 'study'} onChange={() => setScope('study')} />
+            <label className={`${optionClass(scope === 'study')} ${reformatActive ? 'cursor-not-allowed opacity-50' : ''}`}>
+              <input className={`mt-0.5 ${radioClass}`} type="radio" name="dicom-export-scope" checked={scope === 'study'} disabled={reformatActive} onChange={() => setScope('study')} />
               <span><b className="text-[12.5px] text-gray-100">Current study</b><span className="mt-0.5 block text-[10.5px] text-gray-400">All {study.series.length} series · {study.series.reduce((sum, item) => sum + item.images.length, 0)} frame(s)</span></span>
             </label>
           </fieldset>
@@ -123,14 +150,15 @@ export default function DicomExportDialog() {
             <div className="grid grid-cols-2 gap-2">
               {([
                 { value: 'uncompressed', title: 'Uncompressed', description: 'Explicit VR Little Endian' },
-                { value: 'jpeg-ls', title: 'JPEG-LS Lossless', description: 'Lossless compression' },
+                { value: 'jpeg-ls', title: 'JPEG-LS Lossless', description: reformatActive ? 'Unavailable for reformatted pixels' : 'Lossless compression' },
               ] as const).map((option) => (
                 <label key={option.value} className={optionClass(compression === option.value)}>
-                  <input className={`mt-0.5 ${radioClass}`} type="radio" name="dicom-export-compression" checked={compression === option.value} onChange={() => setCompression(option.value)} />
+                  <input className={`mt-0.5 ${radioClass}`} type="radio" name="dicom-export-compression" checked={compression === option.value} disabled={reformatActive && option.value === 'jpeg-ls'} onChange={() => setCompression(option.value)} />
                   <span><b className="text-[12px] text-gray-100">{option.title}</b><span className="mt-0.5 block text-[10px] text-gray-400">{option.description}</span></span>
                 </label>
               ))}
             </div>
+            {reformatActive && <p className="mt-1.5 text-[10.5px] text-gray-500">Reformatted pixels are exported uncompressed as a new {reformat?.plane} series.</p>}
           </fieldset>
 
           <label className="flex cursor-pointer items-center justify-between gap-3 rounded-sm border border-[#3c434e] bg-[#262b33] px-2.5 py-2">

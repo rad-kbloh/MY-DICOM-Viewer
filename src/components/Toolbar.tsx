@@ -485,6 +485,7 @@ export default function Toolbar() {
   const cine = useStore((s) => s.cine);
   const setCine = useStore((s) => s.setCine);
   const mpr = useStore((s) => s.mpr);
+  const reformat = useStore((s) => s.reformat);
   const vrt = useStore((s) => s.vrt);
   const panel = useStore((s) => s.ui.panel);
   const activeId = useStore((s) => s.activeId);
@@ -704,7 +705,7 @@ export default function Toolbar() {
               <MenuSep />
               <MenuItem
                 icon={<FileText size={14} />}
-                label="Export series or study as DICOM…"
+                label="Export series as DICOM…"
                 onClick={() => {
                   st().openDialog('dicom-export');
                   close();
@@ -850,6 +851,17 @@ export default function Toolbar() {
           )}
         </Dropdown>
         <TBtn icon={RefreshCw} label="Reset" title="Reset zoom, pan, rotation, flip, window, palette and comparison (Backspace)" onClick={() => st().resetView(activeId)} disabled={noImage} />
+        <Dropdown minWidth={210} renderButton={({ toggle, open }) => <TBtn icon={Layers} label="Reformat" caret active={open || reformat?.viewportId === activeId} onClick={toggle} disabled={noImage} title="Change the active series viewing plane" />}>
+          {(close) => (
+            <>
+              <MenuHeader>Reformat active series</MenuHeader>
+              {(['axial', 'coronal', 'sagittal'] as const).map((plane) => (
+                <MenuItem key={plane} label={plane[0].toUpperCase() + plane.slice(1)} radio checked={reformat?.viewportId === activeId && reformat.plane === plane} onClick={() => { void st().enterReformat(plane); close(); }} />
+              ))}
+              {reformat?.viewportId === activeId && <><MenuSep /><MenuItem label="Return to source series" onClick={() => { st().exitReformat(); close(); }} /></>}
+            </>
+          )}
+        </Dropdown>
       </Cluster>
 
       {/* ───────────── SERIES ───────────── */}
@@ -898,7 +910,7 @@ export default function Toolbar() {
 
       {/* ───────────── 3D · COMPARE ───────────── */}
       <Cluster label="3D · Compare">
-        <TBtn icon={Box} label="MPR" title="Multiplanar reconstruction — three orthogonal planes plus a traced curved reformat (M)" active={!!mpr} onClick={() => (mpr ? st().exitMpr() : st().enterMpr())} disabled={noImage && !mpr} />
+        <TBtn icon={Box} label="MPR" title="Multiplanar reconstruction — linked axial, coronal and sagittal planes plus curved MPR (M)" active={!!mpr} onClick={() => (mpr ? st().exitMpr() : void st().enterMpr())} disabled={noImage && !mpr} />
         <TBtn
           icon={Cuboid}
           label="VRT"

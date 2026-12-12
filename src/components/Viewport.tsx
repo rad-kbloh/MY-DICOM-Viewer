@@ -82,7 +82,7 @@ export default function Viewport({ id }: { id: string }) {
   // window, or other view settings. Keep this selector primitive so unrelated viewport
   // updates don't repaint every canvas in the grid.
   const refLineKey = useStore((s) =>
-    s.settings.refLines && !s.viewports[id]?.mprPlane
+    s.settings.refLines && !s.viewports[id]?.mprPlane && s.reformat?.viewportId !== id
       ? s.gridIds
           .filter((gid) => gid !== id)
           .map((gid) => {
@@ -96,6 +96,8 @@ export default function Viewport({ id }: { id: string }) {
   const settings = useStore((s) => s.settings);
   const studies = useStore((s) => s.studies);
   const mpr = useStore((s) => s.mpr);
+  const reformat = useStore((s) => s.reformat);
+  const reformatActive = reformat?.viewportId === id;
   const leftTool = useStore((s) => s.tools.left);
   const selected = useStore((s) => s.selected);
   const bone = useStore((s) => s.bone);
@@ -126,11 +128,11 @@ export default function Viewport({ id }: { id: string }) {
   const [hoverScale, setHoverScale] = useState(false);
 
   // ---------------- source -----------------
-  const plane: Plane | null = vp.mprPlane;
-  const series = plane ? null : findSeries(studies, vp.seriesUid);
+  const plane: Plane | null = vp.mprPlane ?? (reformatActive ? reformat!.plane : null);
+  const series = vp.mprPlane ? null : findSeries(studies, vp.seriesUid);
   const image: ImageRef | null = series ? series.images[Math.min(vp.index, series.images.length - 1)] ?? null : null;
-  const volume = plane && mpr?.status === 'ready' ? mpr.volume : null;
-  const mprIndex = volume && mpr ? cursorIndex(plane!, mpr.cursor) : 0;
+  const volume = vp.mprPlane && mpr?.status === 'ready' ? mpr.volume : reformatActive && reformat?.status === 'ready' ? reformat.volume : null;
+  const mprIndex = volume && plane ? (reformatActive ? reformat!.index : mpr ? cursorIndex(plane, mpr.cursor) : 0) : 0;
 
   const [loaded, setLoaded] = useState<{ ref: ImageRef; frame: Frame } | null>(null);
   const [error, setError] = useState<{ key: string; msg: string } | null>(null);
@@ -189,12 +191,14 @@ export default function Viewport({ id }: { id: string }) {
   }, [maskKey, vp.dsa]);
 
   // a rotated (oblique) plane is resampled through the crosshair; otherwise the plain stack slice is used
-  const rotated = !!(volume && plane && mpr && isRotated(mpr.frames, volume.zSign));
+  const rotated = !!(!reformatActive && volume && plane && mpr && isRotated(mpr.frames, volume.zSign));
   const mprFrame = useMemo(() => {
-    if (!volume || !plane || !mpr) return null;
+    if (!volume || !plane) return null;
+    if (reformatActive) return sliceFrame(volume, plane, mprIndex, { n: 1, mode: 'avg' });
+    if (!mpr) return null;
     return rotated ? obliqueFrame(volume, plane, mpr.frames, mpr.cursor, mpr.slab) : sliceFrame(volume, plane, mprIndex, mpr.slab);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [volume, plane, mprIndex, rotated, rotated ? mpr?.frames : null, rotated ? mpr?.cursor : null, mpr?.slab.n, mpr?.slab.mode]);
+  }, [volume, plane, mprIndex, reformatActive, rotated, rotated ? mpr?.frames : null, rotated ? mpr?.cursor : null, mpr?.slab.n, mpr?.slab.mode]);
 
   const frame: Frame | null = volume ? mprFrame : image && loaded ? loaded.frame : null;
   const dispRef = loaded?.ref ?? null;
@@ -215,9 +219,11 @@ export default function Viewport({ id }: { id: string }) {
   }
   const unit = volume ? volume.unit : dispRef?.inst.unit ?? '';
   const annKey = volume
-    ? rotated
-      ? `mpr:${volume.seriesUid}:${plane}:obl:${obliqueSignature(plane!, mpr!.frames, mpr!.cursor, volume)}`
-      : `mpr:${volume.seriesUid}:${plane}:${mprIndex}`
+    ? reformatActive
+      ? `reformat:${volume.seriesUid}:${plane}:${mprIndex}`
+      : rotated
+        ? `mpr:${volume.seriesUid}:${plane}:obl:${obliqueSignature(plane!, mpr!.frames, mpr!.cursor, volume)}`
+        : `mpr:${volume.seriesUid}:${plane}:${mprIndex}`
     : frame && dispRef
       ? dispRef.key
       : null;
@@ -381,7 +387,7 @@ export default function Viewport({ id }: { id: string }) {
         for (const ln of mprLines(volume, plane, mpr.frames, mpr.cursor))
           refLines.push({ a: ln.a, b: ln.b, color: PLANE_COLORS[ln.plane], width: 1.2, handles: mpr.obliqueMode });
       }
-    } else if (settings.refLines && refLineKey && dispRef && series) {
+    } else if (!reformatActive && settings.refLines && refLineKey && dispRef && series) {
       const target = imagePlane(dispRef);
       if (target) {
         const nT = planeNormal(target);
@@ -405,7 +411,7 @@ export default function Viewport({ id }: { id: string }) {
     }
   }
 
-  const meta = series?.images[0]?.inst.meta ?? (mpr ? findSeries(studies, mpr.seriesUid)?.images[0]?.inst.meta : null) ?? null;
+  const meta = series?.images[0]?.inst.meta ?? (reformatActive && reformat ? findSeries(studies, reformat.seriesUid)?.images[0]?.inst.meta : null) ?? (mpr ? findSeries(studies, mpr.seriesUid)?.images[0]?.inst.meta : null) ?? null;
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
@@ -491,7 +497,7 @@ export default function Viewport({ id }: { id: string }) {
     // repaints reuse the already-rasterized canvas instead of allocating fresh pixel
     // buffers; a new slice or edited mask naturally invalidates it.
     let boneOverlay: HTMLCanvasElement | null = null;
-    if (volume && plane && frame && bone?.seriesUid === volume.seriesUid && bone.mask && bone.grid) {
+    if (!reformatActive && volume && plane && frame && bone?.seriesUid === volume.seriesUid && bone.mask && bone.grid) {
       const cached = boneOverlayCache.current;
       if (
         cached &&
@@ -591,7 +597,7 @@ export default function Viewport({ id }: { id: string }) {
       showAnns: settings.showAnnotations,
       lines: refLines,
       magnifier: mag,
-      message: errMsg ? errMsg : image && !frame ? 'Loading…' : plane && !volume ? 'Preparing MPR…' : null,
+      message: errMsg ? errMsg : image && !frame && !plane ? 'Loading…' : plane && !volume ? (reformatActive ? 'Preparing reformat…' : 'Preparing MPR…') : null,
       hint: !vp.seriesUid && !plane ? 'Empty viewport\nDrag a series from the panel or use Open' : null,
       accent: plane ? PLANE_COLORS[plane] : null,
       // PET colour scale: same box as the millimetre ruler, painted under the labels
