@@ -5,7 +5,6 @@ import ThumbnailPanel from './components/ThumbnailPanel';
 import ViewportGrid from './components/ViewportGrid';
 import Dialogs from './components/Dialogs';
 import { useStore } from './state/store';
-import { useVessel } from './vessel/session';
 import type { ToolId } from './state/store';
 import { filesFromDrop, loadDemo, loadFiles } from './dicom/loader';
 import { cineStep, clearImageAnnotations, deleteSelected, fileActions, stackInfo } from './state/actions';
@@ -97,13 +96,7 @@ export default function App() {
         const p = WL_PRESETS.find((x) => x.key === k);
         if (p) void s.applyPreset(p.id);
       } else if (k === 'D') s.toggleDsa(id);
-      else if (k === 'V') {
-        const vs = useVessel.getState();
-        if (e.shiftKey) {
-          if (vs.open) vs.closeWorkspace();
-          else vs.openWorkspace();
-        } else void (s.vrt ? s.exitVrt() : s.enterVrt());
-      }
+      else if (e.shiftKey && lk === 'v') void (s.vrt ? s.exitVrt() : s.enterVrt());
       else if (k === 'F') s.openDialog('fusion');
       else if (lk === 'i') s.toggleInvert(id);
       else if (lk === 'h') s.toggleFlip(id, 'h');

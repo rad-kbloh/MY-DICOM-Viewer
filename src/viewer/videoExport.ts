@@ -510,7 +510,7 @@ export async function exportVideo(o: VideoExportOptions): Promise<VideoExportRes
   }
 }
 
-export function videoFileName(base: string, fps: number, ext: VideoFileExtension, anonymize = false): string {
+export function videoFileName(base: string, fps: number, ext: VideoFileExtension): string {
   const safe = (s: string) =>
     s
       .replace(/[^\w.-]+/g, '_')
@@ -518,6 +518,5 @@ export function videoFileName(base: string, fps: number, ext: VideoFileExtension
       .slice(0, 48)
       .replace(/_$/, '');
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-  const filenameBase = anonymize ? 'anonymized_video' : safe(base) || 'series';
-  return `${filenameBase}_${fps}fps_${stamp}.${ext}`;
+  return `${safe(base) || 'series'}_${fps}fps_${stamp}.${ext}`;
 }
