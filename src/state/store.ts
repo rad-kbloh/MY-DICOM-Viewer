@@ -85,6 +85,14 @@ export interface VrtState {
   volume: Volume | null;
 }
 
+/** Vessel analysis workspace (centerline/CPR/diameter profile/stent planning). */
+export interface VesselAnalysisState {
+  seriesUid: string;
+  status: 'loading' | 'ready';
+  progress: number;
+  volume: Volume | null;
+}
+
 export interface BoneState {
   seriesUid: string | null;
   mask: Uint8Array | null;
@@ -190,6 +198,8 @@ interface Store {
   sync: { scroll: 'off' | 'position' | 'index'; wl: boolean; view: boolean };
   mpr: MprState | null;
   vrt: VrtState | null;
+  /** vessel analysis workspace (CPR / diameter profile / findings / stent plan) */
+  vessel: VesselAnalysisState | null;
   /** shared bone mask: segmentation/removal settings live in VRT; MPR can make optional fine edits */
   bone: BoneState | null;
   ui: {
@@ -258,6 +268,8 @@ interface Store {
   exitMpr: () => void;
   exitVrt: () => void;
   exitMprVrt: () => void; // exit whichever is open
+  enterVesselAnalysis: () => Promise<void>;
+  exitVesselAnalysis: () => void;
   setMprCrosshair: (on: boolean) => void;
   setMprOblique: (on: boolean) => void;
   setMprFrames: (frames: Frames) => void;
@@ -331,6 +343,7 @@ export const useStore = create<Store>()((set, get) => ({
   sync: { scroll: 'position', wl: false, view: false },
   mpr: null,
   vrt: null,
+  vessel: null,
   bone: null,
   ui: { panel: typeof window === 'undefined' || window.innerWidth >= 768, dialog: null, dialogPayload: null, busy: null, toast: null, textDialog: null },
 
@@ -364,7 +377,7 @@ export const useStore = create<Store>()((set, get) => ({
     clearVolumeCache();
     const viewports: Record<string, VP> = {};
     for (const id of Object.keys(get().viewports)) viewports[id] = newVP(id);
-    set({ studies: [], viewports, annotations: {}, selected: null, drawing: null, mpr: null, vrt: null, bone: null, maximized: null, cine: { ...get().cine, playing: false } });
+    set({ studies: [], viewports, annotations: {}, selected: null, drawing: null, mpr: null, vrt: null, vessel: null, bone: null, maximized: null, cine: { ...get().cine, playing: false } });
   },
 
   setLayout: (rows, cols) => {
@@ -799,6 +812,7 @@ export const useStore = create<Store>()((set, get) => ({
     const s = get();
     if (s.mpr) return; // already open
     if (s.vrt) get().exitVrt(); // leaving VRT first so the viewports are clean
+    if (s.vessel) get().exitVesselAnalysis();
     let vp = s.viewports[s.activeId];
     if (!vp?.seriesUid) vp = s.gridIds.map((id) => s.viewports[id]).find((v) => v.seriesUid) as VP;
     const series = findSeries(s.studies, vp?.seriesUid ?? null);
@@ -861,6 +875,7 @@ export const useStore = create<Store>()((set, get) => ({
     const s = get();
     if (s.vrt) return; // already open
     if (s.mpr) get().exitMpr(); // leaving MPR first so the viewports are clean
+    if (s.vessel) get().exitVesselAnalysis();
     let vp = s.viewports[s.activeId];
     if (!vp?.seriesUid) vp = s.gridIds.map((id) => s.viewports[id]).find((v) => v.seriesUid) as VP;
     const series = findSeries(s.studies, vp?.seriesUid ?? null);
@@ -895,11 +910,67 @@ export const useStore = create<Store>()((set, get) => ({
       cine: { ...s.cine, playing: false },
     })),
 
-  // Exit whichever module is open (MPR, VRT, or both).
+  // ── Vessel analysis module ───────────────────────────────────────────────────
+  // Opens a dedicated vessel analysis workspace for the active series. The module
+  // provides centerline tracing / CPR, diameter profile, cross-section metrics,
+  // findings and a stent-planning summary (demo dataset or traced from volume).
+  enterVesselAnalysis: async () => {
+    const s = get();
+    if (s.vessel) return; // already open
+    if (s.mpr) get().exitMpr();
+    if (s.vrt) get().exitVrt();
+    let vp = s.viewports[s.activeId];
+    if (!vp?.seriesUid) vp = s.gridIds.map((id) => s.viewports[id]).find((v) => v.seriesUid) as VP;
+    const series = findSeries(s.studies, vp?.seriesUid ?? null);
+    if (!series) {
+      // allow opening the demo workspace even without a loaded series
+      set({
+        vessel: { seriesUid: '', status: 'ready', progress: 1, volume: null },
+        maximized: null,
+        cine: { ...s.cine, playing: false },
+        activeId: 'vessel',
+      });
+      return;
+    }
+    const seriesUid = series.uid;
+    set({
+      vessel: { seriesUid, status: 'loading', progress: 0, volume: null },
+      maximized: null,
+      cine: { ...s.cine, playing: false },
+    });
+    try {
+      const vol = await getVolume(series, (p) => {
+        const v = get().vessel;
+        if (v && v.status === 'loading') set({ vessel: { ...v, progress: p } });
+      });
+      if (!get().vessel) return; // cancelled
+      set((st) => ({
+        vessel: { ...st.vessel!, status: 'ready', progress: 1, volume: vol },
+        activeId: 'vessel',
+      }));
+    } catch (e) {
+      // Still open the module in demo-only mode so the user can explore the workflow.
+      if (get().vessel) {
+        set((st) => ({ vessel: { ...st.vessel!, status: 'ready', progress: 1, volume: null }, activeId: 'vessel' }));
+        get().toast(`Volume unavailable for vessel analysis (${(e as Error).message}). Demo mode is available.`, 'info');
+      }
+    }
+  },
+
+  exitVesselAnalysis: () =>
+    set((s) => ({
+      vessel: null,
+      maximized: null,
+      activeId: s.gridIds[0],
+      cine: { ...s.cine, playing: false },
+    })),
+
+  // Exit whichever module is open (MPR, VRT, or vessel analysis).
   exitMprVrt: () => {
     const s = get();
     if (s.mpr) return get().exitMpr();
     if (s.vrt) return get().exitVrt();
+    if (s.vessel) return get().exitVesselAnalysis();
   },
 
   setMprCrosshair: (on) =>

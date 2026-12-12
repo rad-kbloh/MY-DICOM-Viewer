@@ -133,6 +133,7 @@ const SHORTCUTS: [string, string][] = [
   ['Enter / Esc', 'Finish / cancel a polygon, angle or Cobb measurement'],
   ['T', 'DICOM tags of the current image'],
   ['M', 'Multiplanar reconstruction (MPR)'],
+  ['Toolbar · Vessel', 'Vessel analysis — CPR / diameter profile, findings and stent planning (demo or traced centerline)'],
   ['Shift+D', 'Toggle DSA (arrow beside the DSA button: mask choice and pixel shift)'],
   ['MPR ▸ Oblique', 'Drag a crosshair line to tilt the other planes (Shift = 5° steps); Reset oblique restores them'],
   ['Shift+V', 'VRT — 3D volume rendering: LUT presets, shading, MIP, scissors (right / middle drag still rotates)'],
@@ -232,6 +233,7 @@ function AboutDialog() {
           <li>Length, angle, Cobb, ellipse / rectangle / polygon ROI statistics, pixel probe, text and arrows</li>
           <li>Cine, synchronised scrolling by slice position, reference lines</li>
           <li>MPR (axial / coronal / sagittal) with crosshair, average / MIP / MinIP slab</li>
+          <li>Vessel analysis: straightened CPR, diameter profile, cross-section, findings and stent planning</li>
           <li>DICOM tag browser, DICOM series/study ZIP export, PNG / JPEG export, clipboard copy</li>
           <li>Transfer syntaxes: Implicit / Explicit LE &amp; BE, RLE, JPEG baseline / lossless, JPEG-LS, JPEG 2000</li>
         </ul>
