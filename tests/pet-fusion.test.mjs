@@ -263,7 +263,7 @@ console.log('\n— existing features');
 const cmp = await page.locator('[data-cluster="3D · Compare"]').innerText();
 check('Compare menu still offers Fusion and Subtraction', ['Fusion', 'Subtraction'].every((t) => cmp.includes(t)), cmp.replace(/\n/g, ' ').slice(0, 80));
 const vbtn = await page.locator('[data-testid="open-vessel-analysis"]').count();
-check('the vessel analysis button is still there', vbtn === 1);
+check('the vessel analysis button is removed from 3D · Compare', vbtn === 0);
 
 console.log(`\n${errs.length ? 'PAGE ERRORS:' : 'no page errors'}${errs.length ? '\n' + errs.join('\n') : ''}`);
 check('no console errors', errs.length === 0);

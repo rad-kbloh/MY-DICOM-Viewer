@@ -116,7 +116,7 @@ of an open group to collapse it again. The old caption row is gone.
 | **Image** | Presets ▾ · Invert · Color ▾ · **│** · Overlay ▾ (text overlay, ruler, markers) · Tags |
 | **Transform** | Rotate (drag tool) · Transform ▾ (flip H/V, rotate 90° left/right, 180°, reset) · Reset |
 | **Series** | Cine ▾ · Sync ▾ |
-| **3D · Compare** | **MPR** (four-plane MPR workspace, `M`) · **VRT** (3D volume rendering, `Shift+V`) · **Vessels** (vessel analysis, Shift+V) · **DSA ▾** (click = on / off; arrow = mask choice and pixel shift) · Compare ▾ (PET-CT fusion, pre/post-contrast subtraction) |
+| **3D · Compare** | **MPR** (four-plane MPR workspace, `M`) · **VRT** (3D volume rendering, `Shift+V`) · **DSA ▾** (click = on / off; arrow = mask choice and pixel shift) · Compare ▾ (PET-CT fusion, pre/post-contrast subtraction) |
 | **App** | Browser · Layout ▾ · Full screen · Settings · Help |
 
 A small **triangle at the far right of the bar** folds the entire toolbar away, leaving a
@@ -320,39 +320,11 @@ All of these are remembered between sessions; **Reset rendering settings** resto
 the curve and window apply to the current series only. The scissors work in both projections and cuts
 stay in the volume when you change the preset.
 
-## 4b. Vessel analysis (3mensio-style)
+## 4b. Vessel analysis
 
-The **Vessels** button in the *3D · Compare* cluster (or **Shift+V**) opens a vessel-analysis workspace in the main
-window. It is a self-contained module (`src/vessel/`) with its own store and renderer, so the rest of the viewer is
-untouched; the workspace reads the series through a small bridge and stands MPR / VRT down while it is open.
-
-The workflow is fully automated — press the buttons, no manual contouring:
-
-| Step | Tab | What it does |
-| --- | --- | --- |
-| **Segment** | Segmentation | Gaussian pre-smoothing → Otsu threshold with a contrast-peak guard (manual override) → 6-connected components (largest / all / at seed) → gap closing for plaque → wall ring (thrombus, calcium) grown from the lumen → exact Euclidean distance transform. The wall ring is what makes *outer* diameters — the ones stent sizing uses — measurable. |
-| **Centreline** | Centreline | Seeded Dijkstra on a distance-weighted cost with automatic end-point seeds, recentring on the lumen's centre of mass, 2 mm resampling, tangents and orthonormal frames. Tortuosity = path ÷ straight distance, plus the worst local angulation. |
-| **Branches** | Centreline | Ring lobes are linked across stations, the ostium is refined from the lobe flanks, a probe follows the branch, and the clock position is re-measured at the ostium. Branches are named heuristically (renal / SMA / coeliac / IMA / iliac) and every name is editable. |
-| **Analyse** | Analysis | Straight-line CPR of the whole vessel, cross-section perpendicular to the centreline (lumen + outer contour + clock marker), diameter profile, landing zones from the branches with calcium / thrombus grading, bifurcation angle, C-arm (LAO/RAO + CRA/CAU) angulation. |
-| **Plan** | Stent plan | Main body and iliac limbs from manufacturer-flavoured ladders with 10–20 % oversizing, measured-vs-needed table, editable overrides, to-scale diagram, and warnings when a device does not exist for the measured size. |
-| **Report** | Report | Interactive HTML report with inline SVG diameter / clock charts, JSON export, and binary STL of the lumen or the outer surface (largest component). |
-
-The centreline is always oriented **proximal → distal** (the more superior end comes first, whichever seed was clicked),
-so heights, zones and clocks read the way a vascular surgeon expects. Branch clocks follow the vascular convention:
-seen from the feet, 12 = anterior, 3 = patient left, 6 = posterior. The main centreline reaches only one iliac — use
-**Trace into a branch** (3D toolbar / Centreline tab) and click the far end of the other iliac: its own centreline is
-traced from the aortic line, added to the branch list and planned as the second limb. If you do not, the plan lists
-the missing limb instead of inventing one.
-
-**Try it without a study**: *Synthetic CTA* generates a 200 × 200 × 172 abdominal CTA phantom (aorto-iliac aneurysm,
-renal / SMA / IMA branches, spine, ribs, liver, kidneys) in the browser, so the whole workflow runs offline.
-
-**Limits**: this is a research / demonstration tool, not a medical device — verify every measurement. WebGL2 is needed
-for the 3D view (the 2-D CPR, profile and reports work without it). CPU only: a 512 × 512 × 600 CTA decimates
-automatically and runs in a few seconds.
-
-Code: `src/vessel/` (`segmentation.ts`, `centerline.ts`, `branches.ts`, `section.ts`, `analysis.ts`, `stent`/`stl.ts`,
-`report.ts`, `scene.ts`, `VesselWorkspace.tsx`, `panels/`), tests in `tests/vessel.test.mjs`.
+The legacy Vessel Analysis implementation remains in `src/vessel/`, but it is no longer part of the viewer runtime.
+It is excluded from the compiled `dist/index.html` and standalone HTML deliverables. The `tests/vessel.test.mjs`
+script checks that all three artifacts omit the module and that the standalone copies match the build.
 
 ## 5. Development
 
@@ -365,7 +337,7 @@ node tests/viewer-algorithms.test.mjs # curved MPR, physical brush, VRT mask rep
 node tests/vrt.test.mjs              # VRT feature tests against dist/ (needs Playwright)
 node tests/dsa-oblique.test.mjs      # DSA, pixel shift and oblique MPR tests
 node tests/bone.test.mjs             # smart bone removal: synthetic volumes + UI on the demo CT
-node tests/vessel.test.mjs           # vessel analysis: segmentation → centreline → branches → plan → report/STL
+node tests/vessel.test.mjs           # verify vessel analysis is not bundled into the viewer
 ```
 
 Append `?debug` to the URL to expose `window.__store`, `window.__getFrame`, and the active VRT renderer

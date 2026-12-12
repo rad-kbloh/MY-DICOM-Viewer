@@ -160,11 +160,8 @@ const server = await createServer({
 try {
   const { exportVideo, hevcChunkToMp4, probeEncoders, videoFileName } = await server.ssrLoadModule('/src/viewer/videoExport.ts');
   const config = makeHvcC();
-  const identifiedName = videoFileName('Patient_123_CT_Chest', 5, 'mp4');
-  assert.ok(identifiedName.includes('Patient_123_CT_Chest'), 'non-anonymized exports keep the requested base name');
-  const anonymizedName = videoFileName('Patient_123_CT_Chest', 5, 'mp4', true);
-  assert.match(anonymizedName, /^anonymized_video_5fps_.*\.mp4$/);
-  assert.ok(!anonymizedName.includes('Patient_123'), 'anonymized exports do not expose patient identifiers in the filename');
+  const videoName = videoFileName('Patient 123 / CT Chest', 5, 'mp4');
+  assert.match(videoName, /^Patient_123_CT_Chest_5fps_.*\.mp4$/, 'video filenames retain the requested series name and sanitize path characters');
 
   const converted = hevcChunkToMp4(annexBFrame(), config);
   const expectedSample = [0, 0, 0, 3, 0x26, 0x01, 0xdd];

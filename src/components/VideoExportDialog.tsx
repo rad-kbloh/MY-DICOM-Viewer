@@ -42,7 +42,6 @@ export default function VideoExportDialog() {
   const [fps, setFps] = useState(5);
   const [quality, setQuality] = useState(80);
   const [maxDim, setMaxDim] = useState(0);
-  const [anonymize, setAnonymize] = useState(true);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const abortRef = useRef(false);
@@ -97,7 +96,7 @@ export default function VideoExportDialog() {
         shouldAbort: () => abortRef.current,
       };
       const result: VideoExportResult = await exportVideo(opts);
-      download(result.blob, videoFileName(`${patientName}_${seriesName}`, fps, result.ext, anonymize));
+      download(result.blob, videoFileName(`${patientName}_${seriesName}`, fps, result.ext));
       const mb = (result.blob.size / 1048576).toFixed(2);
       const note = result.ext !== (format === 'webm' ? 'webm' : 'mp4') ? ` (saved as ${result.ext.toUpperCase()})` : '';
       useStore.getState().toast(`Saved ${result.ext.toUpperCase()} · ${result.width}×${result.height} · ${result.frames} frames · ${mb} MB · ${result.method}${note}`, 'success');
@@ -222,25 +221,6 @@ export default function VideoExportDialog() {
           />
           <span className="flex justify-between text-[10px] text-gray-500"><span>Smaller file</span><span>Higher quality</span></span>
         </label>
-
-        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-sm border border-[#3c434e] bg-[#262b33] px-2.5 py-2">
-          <span>
-            <b className="block text-[12.5px] text-gray-100">Anonymize output filename</b>
-            <span className="text-[10.5px] text-gray-400">Use a generic name instead of patient and series identifiers</span>
-          </span>
-          <input
-            className="h-4 w-4 shrink-0 accent-[#3d8bfd]"
-            type="checkbox"
-            checked={anonymize}
-            disabled={running}
-            onChange={(event) => setAnonymize(event.target.checked)}
-            aria-label="Anonymize video filename"
-          />
-        </label>
-        <p className="flex items-start gap-1.5 text-[10.5px] leading-snug text-amber-400/90">
-          <AlertTriangle size={13} className="mt-0.5 shrink-0" />
-          Anonymization does not remove identifiers burned into image pixels; review frames before sharing.
-        </p>
 
         {running && (
           <div>
