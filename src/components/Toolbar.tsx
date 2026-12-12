@@ -4,7 +4,7 @@ import {
   Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Blend, Box, ChevronDown, ChevronUp, ChevronsUpDown, Circle, CircleHelp, Contrast, Copy, Crosshair, Cuboid, Database, Download,
   Droplets, Eye, FilePlus2, FileText, Film, FlipHorizontal2, FlipVertical2, FolderOpen, FolderPlus, Image as ImageIcon, Layers, LayoutGrid,
   Link2, Maximize, Minimize, Minus, MousePointer2, Move, MoveUpRight, Palette, PanelLeft, Pause, Pencil, Pentagon, Play, Paintbrush,
-  RefreshCw, Rotate3d, RotateCcw, RotateCw, Ruler, Search, Send, Settings, SlidersHorizontal, Spline, Square, Target, Trash2,
+  RefreshCw, Rotate3d, RotateCcw, RotateCw, Route, Ruler, Search, Send, Settings, SlidersHorizontal, Spline, Square, Target, Trash2,
   TriangleRight, Type, UserPen, ZoomIn,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -906,6 +906,14 @@ export default function Toolbar() {
           active={!!vrt}
           onClick={() => (vrt ? st().exitVrt() : st().enterVrt())}
           disabled={noImage && !vrt}
+        />
+        <TBtn
+          icon={Route}
+          label="Centerline"
+          title="Vessel centerline — CTA tracking, cross sections and straightened CPR (Shift+C)"
+          testId="open-centerline"
+          onClick={() => void st().enterCenterline()}
+          disabled={(noImage && !mpr && !vrt) || vrt?.status === 'loading' || mpr?.status === 'loading'}
         />
         <Dropdown
           minWidth={300}

@@ -114,7 +114,13 @@ const drag = async (dx, dy, button = 'left') => {
   await page.waitForTimeout(450);
 };
 const setRange = async (label, v) => {
-  await page.locator(`${P} [aria-label="${label}"]`).first().fill(String(v));
+  const input = page.locator(`${P} [aria-label="${label}"]`).first();
+  await input.evaluate((el, value) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(el, String(value));
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }, v);
   await settle();
 };
 const openLut = async () => {
@@ -171,7 +177,7 @@ await vr(() => {
 });
 
 await page.locator('[data-vrt] [aria-label="Scissor tool"]').click();
-await page.locator('[data-vrt] [aria-label="Rectangle"]').click();
+await page.locator('[data-vrt] [aria-label="Rect"]').click();
 await settle(300);
 Pt = await nearPoint();
 a = await proj(Pt);
@@ -223,10 +229,9 @@ ck('Vascular is red (R ≫ B)', R.vascular.r - R.vascular.b > 40, `R=${R.vascula
 ck('Liver is warm brown (R > G > B)', R.liver.r > R.liver.g && R.liver.g > R.liver.b, `${R.liver.r.toFixed(0)},${R.liver.g.toFixed(0)},${R.liver.b.toFixed(0)}`);
 ck('X-ray and Range · gray are neutral gray', R.xray.grayFrac > 0.9 && R['range-gray'].grayFrac > 0.9, `${R.xray.grayFrac.toFixed(2)} / ${R['range-gray'].grayFrac.toFixed(2)}`);
 ck('Range · hot is warm (R > B)', R['range-hot'].r > R['range-hot'].b + 30);
-ck('the toolbar select and the drop-down label follow the choice', (await page.locator('[aria-label="Transfer function"]').inputValue()) === 'range-hot' && (await page.locator('[aria-label="LUT menu"]').innerText()).includes('Range · hot'));
-await page.locator('[aria-label="Transfer function"]').selectOption('lung');
-await settle(1200);
-ck('the toolbar select drives the drop-down as well', (await page.locator('[aria-label="LUT menu"]').innerText()).includes('Lung') && (await meas()).hash === R.lung.hash);
+ck('the selected LUT is reflected in the settings dropdown', (await page.locator('[aria-label="LUT menu"]').innerText()).includes('Range · hot') && await page.locator('[data-preset="range-hot"]').count() === 0);
+await preset('lung');
+ck('selecting a LUT updates the dropdown and renders the matching preset', (await page.locator('[aria-label="LUT menu"]').innerText()).includes('Lung') && (await meas()).hash === R.lung.hash);
 await page.screenshot({ path: '/tmp/vrt_lung.png' });
 await preset('vascular-bone');
 await page.screenshot({ path: '/tmp/vrt_vb.png' });
@@ -250,7 +255,7 @@ await changes('Diffuse', () => setRange('Diffuse', 0.2), () => setRange('Diffuse
 await changes('Specular', () => setRange('Specular', 1.2), () => setRange('Specular', 0.2));
 await changes('Specular power', () => setRange('Specular power', 90), () => setRange('Specular power', 24));
 await changes('Parallel projection', () => page.locator(`${P} [aria-label="Projection: Parallel"]`).click().then(() => settle()), () => page.locator(`${P} [aria-label="Projection: Perspective"]`).click().then(() => settle()));
-await changes('Opacity (now in the settings panel)', () => page.locator(`${P} [aria-label="Opacity"]`).fill('2.2').then(() => settle()), () => page.locator(`${P} [aria-label="Opacity"]`).fill('1').then(() => settle()));
+await changes('Opacity (now in the settings panel)', () => setRange('Opacity', 2.2), () => setRange('Opacity', 1));
 await changes('Window level', () => setRange('Window level', 100), () => page.locator(`${P} [aria-label="Reset window"]`).click().then(() => settle()));
 await changes('Window width', () => setRange('Window width', 1400), () => page.locator(`${P} [aria-label="Reset window"]`).click().then(() => settle()));
 
@@ -323,15 +328,16 @@ await page2.close();
 // reset all
 await page.locator(`${P} [aria-label="Reset rendering settings"]`).click();
 await settle(1500);
+if (!(await page.locator(P).count())) await page.locator('[data-vrt] [aria-label="Toggle VRT settings"]').click();
 const defs = await page.evaluate(() => ({
   ambient: document.querySelector('[data-vrt-panel] [aria-label="Ambient"]').value,
   quality: document.querySelector('[data-vrt-panel] [aria-label="Quality"]').value,
   bg: document.querySelector('[data-vrt-panel] [aria-label="Background colour"]').value,
   invert: document.querySelector('[data-vrt-panel] [aria-label="Invert mouse direction"]').checked,
-  preset: document.querySelector('[aria-label="Transfer function"]').value,
+  preset: document.querySelector('[aria-label="LUT menu"]').innerText.trim(),
   opacity: document.querySelector('[data-vrt-panel] [aria-label="Opacity"]').value,
 }));
-ck('Reset rendering settings restores every default', defs.ambient === '0.3' && defs.quality === '256' && defs.bg === '#000000' && defs.invert === true && defs.preset === 'bone' && defs.opacity === '1', JSON.stringify(defs));
+ck('Reset rendering settings restores every default', defs.ambient === '0.3' && defs.quality === '256' && defs.bg === '#000000' && defs.invert === true && defs.preset === 'Bone' && defs.opacity === '1', JSON.stringify(defs));
 ck('…and the image equals the baseline again', (await meas()).hash === base.hash);
 
 // ═════════════ 4. curve editor ═════════════
@@ -354,7 +360,7 @@ await page.mouse.up();
 await settle(1200);
 const p3b = await pt(3);
 ck('dragging a handle up raises its opacity', p3b.a > p3.a + 0.15, `alpha ${p3.a} → ${p3b.a}`);
-ck('editing re-renders and the preset becomes "Custom"', (await meas()).hash !== base.hash && (await page.locator('[aria-label="Transfer function"]').inputValue()) === 'custom');
+ck('editing re-renders and the preset becomes "Custom"', (await meas()).hash !== base.hash && (await page.locator('[aria-label="LUT menu"]').innerText()).includes('Custom'));
 pb = await box('[data-vrt-point="2"]');
 const cb = await box('[data-vrt-curve]');
 await page.mouse.move(pb.x + pb.width / 2, pb.y + pb.height / 2);
@@ -367,7 +373,7 @@ for (let i = 0; i < 7; i++) hus.push((await pt(i)).hu);
 ck('control points keep their order when dragged past a neighbour', hus.every((v, i) => i === 0 || v > hus[i - 1]), hus.join(' < '));
 await page.locator(`${P} [aria-label="Reset curve"]`).click();
 await settle(1200);
-ck('Reset curve restores the preset curve and image', (await pt(3)).a === p3.a && (await count()) === 7 && (await meas()).hash === base.hash && (await page.locator('[aria-label="Transfer function"]').inputValue()) === 'bone');
+ck('Reset curve restores the preset curve and image', (await pt(3)).a === p3.a && (await count()) === 7 && (await meas()).hash === base.hash && (await page.locator('[aria-label="LUT menu"]').innerText()).includes('Bone'));
 await page.locator('[data-vrt-curve]').scrollIntoViewIfNeeded();
 const cb2 = await box('[data-vrt-curve]');
 await page.mouse.dblclick(cb2.x + cb2.width * 0.8, cb2.y + cb2.height * 0.5);
@@ -404,7 +410,7 @@ await settle();
 // ═════════════ 5. scissors regression ═════════════
 console.log('— scissors');
 await page.locator('[data-vrt] [aria-label="Scissor tool"]').click();
-await page.locator('[data-vrt] [aria-label="Rectangle"]').click();
+await page.locator('[data-vrt] [aria-label="Rect"]').click();
 await page.locator('[data-vrt] [aria-label="Keep inside"]').click();
 await settle(300);
 const Rc = await canvasRect();

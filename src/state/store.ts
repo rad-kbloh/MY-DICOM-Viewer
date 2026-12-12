@@ -21,6 +21,7 @@ import type { CurvedMprPoint } from '../viewer/curvedMpr';
 import { autoWindow, fullWindow, nuclearWindow } from '../viewer/render';
 import { WL_PRESETS } from '../viewer/presets';
 import { cross, dot, norm3 } from '../viewer/math';
+import { checkCenterlineSeries } from '../viewer/centerline/geometry';
 
 export type ToolId = 'wl' | 'scroll' | 'zoom' | 'pan' | 'rotate' | 'magnify' | 'crosshair' | 'bone-brush' | AnnType;
 export type WheelTool = 'scroll' | 'zoom' | 'none';
@@ -56,11 +57,20 @@ export interface VP {
   fusionLinkWL: boolean;
 }
 
-export interface MprState {
+/** Loading state shared by the 3D workspaces that use the original stack. */
+export interface VolumeState {
   seriesUid: string;
   status: 'loading' | 'ready';
   progress: number;
   volume: Volume | null;
+}
+
+export type VrtState = VolumeState;
+export interface CenterlineState extends VolumeState {
+  cursor: Cursor;
+}
+
+export interface MprState extends VolumeState {
   cursor: Cursor;
   slab: { n: number; mode: SlabMode };
   /** show the crosshair lines and let the crosshair tool move the planes */
@@ -75,14 +85,6 @@ export interface MprState {
   curvedPath: CurvedMprPoint[];
   /** while active, left-clicking the axial pane adds a path point */
   curvedDrawing: boolean;
-}
-
-/** VRT workspace (3D volume rendering), parallel to MprState */
-export interface VrtState {
-  seriesUid: string;
-  status: 'loading' | 'ready';
-  progress: number;
-  volume: Volume | null;
 }
 
 export interface BoneState {
@@ -190,6 +192,7 @@ interface Store {
   sync: { scroll: 'off' | 'position' | 'index'; wl: boolean; view: boolean };
   mpr: MprState | null;
   vrt: VrtState | null;
+  centerline: CenterlineState | null;
   /** shared bone mask: segmentation/removal settings live in VRT; MPR can make optional fine edits */
   bone: BoneState | null;
   ui: {
@@ -251,8 +254,9 @@ interface Store {
   toast: (text: string, kind?: 'info' | 'error' | 'success') => void;
   setBusy: (b: { text: string; progress: number } | null) => void;
   setTextDialog: (t: { key: string; x: number; y: number } | null) => void;
-  // MPR and VRT are two separate modules, each with its own viewport.
-  // They share the same volume and the bone mask (MPR segments/paints, VRT applies).
+  // Independent 3D workspaces share the unmodified volume. Only MPR and VRT use the bone mask.
+  enterCenterline: () => Promise<void>;
+  exitCenterline: () => void;
   enterMpr: () => Promise<void>;
   enterVrt: () => Promise<void>;
   exitMpr: () => void;
@@ -299,6 +303,7 @@ const stubInfo = (p: SmartBoneParams): SmartBoneInfo => ({
   ms: 0,
 });
 
+let centerlineRequest = 0;
 let boneRunToken = 0;
 const newBoneState = (params: SmartBoneParams = { ...SMART_BONE_DEFAULTS }): BoneState => ({
   seriesUid: null,
@@ -331,6 +336,7 @@ export const useStore = create<Store>()((set, get) => ({
   sync: { scroll: 'position', wl: false, view: false },
   mpr: null,
   vrt: null,
+  centerline: null,
   bone: null,
   ui: { panel: typeof window === 'undefined' || window.innerWidth >= 768, dialog: null, dialogPayload: null, busy: null, toast: null, textDialog: null },
 
@@ -364,7 +370,7 @@ export const useStore = create<Store>()((set, get) => ({
     clearVolumeCache();
     const viewports: Record<string, VP> = {};
     for (const id of Object.keys(get().viewports)) viewports[id] = newVP(id);
-    set({ studies: [], viewports, annotations: {}, selected: null, drawing: null, mpr: null, vrt: null, bone: null, maximized: null, cine: { ...get().cine, playing: false } });
+    set({ studies: [], viewports, annotations: {}, selected: null, drawing: null, mpr: null, vrt: null, centerline: null, bone: null, maximized: null, cine: { ...get().cine, playing: false } });
   },
 
   setLayout: (rows, cols) => {
@@ -792,12 +798,49 @@ export const useStore = create<Store>()((set, get) => ({
   setTextDialog: (t) => set((s) => ({ ui: { ...s.ui, textDialog: t } })),
 
   // ──────────────────────────────────────────────────────────────────────────────
+  // Centerline uses the original calibrated stack (not a display LUT, DSA,
+  // fusion or VRT cut). Leave the grid viewports and tool bindings untouched.
+  enterCenterline: async () => {
+    const s = get();
+    const workspace = s.mpr ?? s.vrt;
+    if (s.centerline || s.ui.busy || workspace?.status === 'loading') return;
+    const uid = workspace?.seriesUid ?? s.viewports[s.activeId]?.seriesUid;
+    const series = findSeries(s.studies, uid ?? null);
+    if (!series) return s.toast('Select a contrast-enhanced CT series first.', 'error');
+    const error = checkCenterlineSeries(series);
+    if (error) return s.toast(error, 'error');
+    const activeId = workspace ? s.gridIds.find((id) => s.viewports[id].seriesUid === uid) ?? s.gridIds[0] : s.activeId;
+    const first = series.images[0].inst;
+    const cursor = s.mpr?.cursor ?? { i: Math.floor(first.cols / 2), j: Math.floor(first.rows / 2), k: s.viewports[activeId].index };
+    if (workspace) s.exitMprVrt();
+    const request = ++centerlineRequest;
+    set({
+      centerline: { seriesUid: series.uid, status: 'loading', volume: null, progress: 0, cursor },
+      activeId, cine: { ...s.cine, playing: false }, ui: { ...s.ui, toast: null },
+    });
+    try {
+      const volume = await getVolume(series, (progress) => {
+        const current = get().centerline;
+        if (!current || request !== centerlineRequest) throw new DOMException('Cancelled', 'AbortError');
+        set({ centerline: { ...current, progress } });
+      });
+      if (get().centerline && request === centerlineRequest) {
+        set({ centerline: { seriesUid: series.uid, status: 'ready', volume, progress: 1, cursor } });
+      }
+    } catch (e) {
+      if (!get().centerline || request !== centerlineRequest) return;
+      get().exitCenterline();
+      get().toast(`Centerline failed: ${(e as Error).message}`, 'error');
+    }
+  },
+  exitCenterline: () => set({ centerline: null }),
+
   // ── MPR module ────────────────────────────────────────────────────────────────────────
   // Opens the MPR module: three orthogonal planes (axial / coronal / sagittal) in its own
   // viewport. The bone mask is segmented here and can be painted with the brush.
   enterMpr: async () => {
     const s = get();
-    if (s.mpr) return; // already open
+    if (s.mpr || s.centerline) return;
     if (s.vrt) get().exitVrt(); // leaving VRT first so the viewports are clean
     let vp = s.viewports[s.activeId];
     if (!vp?.seriesUid) vp = s.gridIds.map((id) => s.viewports[id]).find((v) => v.seriesUid) as VP;
@@ -859,7 +902,7 @@ export const useStore = create<Store>()((set, get) => ({
   // is launched explicitly from the VRT settings panel (not automatically on entry).
   enterVrt: async () => {
     const s = get();
-    if (s.vrt) return; // already open
+    if (s.vrt || s.centerline) return;
     if (s.mpr) get().exitMpr(); // leaving MPR first so the viewports are clean
     let vp = s.viewports[s.activeId];
     if (!vp?.seriesUid) vp = s.gridIds.map((id) => s.viewports[id]).find((v) => v.seriesUid) as VP;

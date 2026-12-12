@@ -104,11 +104,12 @@ export async function buildVolume(series: Series, onProgress: (p: number) => voi
   };
 }
 
-/** Volumes are expensive to build, so MPR and VRT share them. */
+/** Volumes are expensive to build, so MPR, VRT and Centerline share them. */
 const volCache = new Map<string, Volume>();
 
 export function clearVolumeCache() {
   volCache.clear();
+  cache.clear();
 }
 
 export async function getVolume(series: Series, onProgress: (p: number) => void): Promise<Volume> {
@@ -140,7 +141,7 @@ export interface Slab {
 }
 
 export function sliceFrame(v: Volume, plane: Plane, index: number, slab: Slab): Frame {
-  const key = `${v.seriesUid}|${plane}|${index}|${slab.n}|${slab.mode}`;
+  const key = `${v.seriesUid}|${v.depth}|${plane}|${index}|${slab.n}|${slab.mode}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const d = planeDims(v, plane);

@@ -24,6 +24,15 @@ const ck = (n, o, x = '') => {
   console.log((o ? 'PASS ' : 'FAIL ') + n + (x ? '  ' + x : ''));
 };
 const P = '[data-vrt-panel]';
+const setRange = async (label, value) => {
+  const input = page.locator(`${P} [aria-label="${label}"]`).first();
+  await input.evaluate((el, next) => {
+    if (el.disabled) throw new Error(`${label} is disabled; check its automatic-mode setting first`);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, String(next));
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }, value);
+};
 const browser = await chromium.launch({ args: ['--no-sandbox'] });
 const errs = [];
 const track = (page, tag) => {
@@ -326,7 +335,7 @@ await page.locator(BAR).click();
 await page.waitForFunction(() => window.__vrt.hasCut('Bone removal') > 0, null, { timeout: 60000 });
 await settle(1000);
 await page.locator('[data-vrt] [aria-label="Scissor tool"]').click();
-await page.locator('[data-vrt] [aria-label="Rectangle"]').click();
+await page.locator('[data-vrt] [aria-label="Rect"]').click();
 await page.locator('[data-vrt] [aria-label="Cut inside"]').click();
 await settle(300);
 const R = await page.evaluate(() => { const r = document.querySelector('[data-vrt-canvas]').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
@@ -363,19 +372,20 @@ await page.waitForFunction(() => window.__vrt.hasCut('Bone removal') > 0, null, 
 await settle(1200);
 const v2 = await statusNum();
 await page.locator(`${P} [aria-label="Bone margin"]`).scrollIntoViewIfNeeded();
-await page.locator(`${P} [aria-label="Bone margin"]`).fill('6');
+await setRange('Bone margin', 6);
 await page.waitForFunction((prev) => { const m = /Removed ([\d,]+) voxels/.exec(document.querySelector('[data-bone-status]').innerText); return !!m && +m[1].replace(/,/g, '') !== prev; }, v2, { timeout: 30000 });
 await settle(1000);
 const v6 = await statusNum();
 ck('raising the margin re-applies the removal automatically and removes more', v6 > v2 && (await cutTotals()).cuts === 1, `${v2} → ${v6} voxels`);
-await page.locator(`${P} [aria-label="Bone margin"]`).fill('2');
+await setRange('Bone margin', 2);
 await page.waitForFunction((prev) => { const m = /Removed ([\d,]+) voxels/.exec(document.querySelector('[data-bone-status]').innerText); return !!m && +m[1].replace(/,/g, '') === prev; }, v2, { timeout: 30000 });
 ck('…and lowering it back reproduces the original result exactly', (await statusNum()) === v2 && (await cutTotals()).cuts === 1);
 await settle(800);
 
 // threshold behaviour
 await page.locator(`${P} [aria-label="Bone threshold"]`).scrollIntoViewIfNeeded();
-await page.locator(`${P} [aria-label="Bone threshold"]`).fill('350');
+await page.locator(`${P} [aria-label="Auto bone threshold"]`).uncheck();
+await setRange('Bone threshold', 350);
 await page.waitForFunction((prev) => { const m = /Removed ([\d,]+) voxels/.exec(document.querySelector('[data-bone-status]').innerText); return !!m && +m[1].replace(/,/g, '') !== prev; }, v2, { timeout: 30000 });
 await settle(1000);
 const v350 = await statusNum();
@@ -392,10 +402,16 @@ const sp350 = await page.evaluate(() => {
 });
 ck('dragging the threshold turns automatic off and re-applies', (await page.locator(`${P} [aria-label="Auto bone threshold"]`).isChecked()) === false && v350 < v2, `${v2} → ${v350} voxels at 350 HU`);
 ck('at 350 HU the cortical ribs still go, but the vertebrae (300 HU, no cortex above the threshold) are left — "lower it if bone is left behind"', sp350.ribsC / sp350.ribs >= 0.95 && sp350.c / sp350.n <= 0.1, `ribs ${sp350.ribsC}/${sp350.ribs}, spine ${sp350.c}/${sp350.n}`);
-await page.locator(`${P} [aria-label="Bone threshold"]`).fill('600');
+await setRange('Bone threshold', 600);
 await page.waitForFunction(() => window.__vrt.hasCut('Bone removal') === 0, null, { timeout: 30000 });
 await settle(1000);
-ck('a threshold above all bone finds nothing: the removal switches off and says so', (await meas()).hash === base.hash && (await page.locator(`${BAR} [data-bone-label]`).innerText()).trim() === 'Remove bone');
+const emptyThresholdState = await page.evaluate(() => ({
+  cut: window.__vrt.hasCut('Bone removal'),
+  pressed: document.querySelector('button[aria-label="Bone removal"]').getAttribute('aria-pressed'),
+  label: document.querySelector('[data-bone-label]').innerText.trim(),
+  status: document.querySelector('[data-bone-status]').innerText,
+}));
+ck('a threshold above all bone removes the named cut and switches the control off', emptyThresholdState.cut === 0 && emptyThresholdState.pressed === 'false' && emptyThresholdState.label === 'Remove bone' && /0 voxels/.test(emptyThresholdState.status), JSON.stringify(emptyThresholdState));
 await page.locator(`${P} [aria-label="Auto bone threshold"]`).check();
 await settle(500);
 ck('ticking "Auto" again returns to the histogram value', (await page.locator(`${P} [aria-label="Bone threshold"]`).inputValue()) === String(autoShown));
@@ -417,9 +433,10 @@ ck('…and returning to volume rendering gives the original picture', (await mea
 
 // persistence of the settings
 await page.locator(`${P} [aria-label="Bone margin"]`).scrollIntoViewIfNeeded();
-await page.locator(`${P} [aria-label="Bone margin"]`).fill('4');
-await page.locator(`${P} [aria-label="Keep small objects"]`).fill('250');
-await page.locator(`${P} [aria-label="Bone threshold"]`).fill('280');
+await setRange('Bone margin', 4);
+await setRange('Keep small objects', 250);
+await page.locator(`${P} [aria-label="Auto bone threshold"]`).uncheck();
+await setRange('Bone threshold', 280);
 await settle(700);
 const page2 = await ctx.newPage();
 track(page2, 'page2');

@@ -136,6 +136,7 @@ const SHORTCUTS: [string, string][] = [
   ['Shift+D', 'Toggle DSA (arrow beside the DSA button: mask choice and pixel shift)'],
   ['MPR ▸ Oblique', 'Drag a crosshair line to tilt the other planes (Shift = 5° steps); Reset oblique restores them'],
   ['Shift+V', 'VRT — 3D volume rendering: LUT presets, shading, MIP, scissors (right / middle drag still rotates)'],
+  ['Shift+C', 'Vessel centerline (CTA) — Seed in any plane, optional End point. ← / → move 1 mm (Shift: 10 mm).'],
   ['C', 'MPR: show / hide the crosshair'],
   ['VRT ▸ Remove bone', 'Smart bone removal: strips the skeleton, keeps contrast-filled vessels (Restore bone / Undo bring it back)'],
   ['Shift+F', 'Fusion / subtraction dialog (PET-CT, pre- vs post-contrast)'],
