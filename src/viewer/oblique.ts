@@ -233,58 +233,102 @@ export function obliqueFrame(v: Volume, plane: Plane, frames: Frames, cursor: Cu
   let mn = Infinity;
   let mx = -Infinity;
 
-  for (let iy = 0; iy < H; iy++) {
-    const rx = bx + iy * dvx;
-    const ry = by + iy * dvy;
-    const rz = bz + iy * dvz;
-    for (let ix = 0; ix < W; ix++) {
-      const px = rx + ix * dux;
-      const py = ry + ix * duy;
-      const pz = rz + ix * duz;
-      let acc = 0;
-      let cnt = 0;
-      let best = mode === 'mip' ? -Infinity : Infinity;
-      for (let s = 0; s < nsl; s++) {
-        const tt = t0 + s;
-        let x = px + tt * dwx;
-        let y = py + tt * dwy;
-        let z = pz + tt * dwz;
-        if (x < -0.5 || y < -0.5 || z < -0.5 || x > nx - 0.5 || y > ny - 0.5 || z > nz - 0.5) continue;
-        if (x < 0) x = 0;
-        else if (x > nx - 1) x = nx - 1;
-        if (y < 0) y = 0;
-        else if (y > ny - 1) y = ny - 1;
-        if (z < 0) z = 0;
-        else if (z > nz - 1) z = nz - 1;
-        const x0 = x | 0;
-        const y0 = y | 0;
-        const z0 = z | 0;
-        const x1 = x0 + 1 < nx ? x0 + 1 : x0;
-        const y1 = y0 + 1 < ny ? y0 + 1 : y0;
-        const z1 = z0 + 1 < nz ? z0 + 1 : z0;
-        const fx = x - x0;
-        const fy = y - y0;
-        const fz = z - z0;
-        const i00 = z0 * nxy + y0 * nx;
-        const i01 = z0 * nxy + y1 * nx;
-        const i10 = z1 * nxy + y0 * nx;
-        const i11 = z1 * nxy + y1 * nx;
-        const c00 = data[i00 + x0] * (1 - fx) + data[i00 + x1] * fx;
-        const c01 = data[i01 + x0] * (1 - fx) + data[i01 + x1] * fx;
-        const c10 = data[i10 + x0] * (1 - fx) + data[i10 + x1] * fx;
-        const c11 = data[i11 + x0] * (1 - fx) + data[i11 + x1] * fx;
-        const val = (c00 * (1 - fy) + c01 * fy) * (1 - fz) + (c10 * (1 - fy) + c11 * fy) * fz;
-        cnt++;
-        if (mode === 'avg') acc += val;
-        else if (mode === 'mip') {
-          if (val > best) best = val;
-        } else if (val < best) best = val;
+  if (nsl === 1) {
+    // Oblique navigation most often uses a single slice. Keep this hot path free of
+    // the general slab loop, mode selection, and sample counter for every output pixel.
+    for (let iy = 0; iy < H; iy++) {
+      const rx = bx + iy * dvx;
+      const ry = by + iy * dvy;
+      const rz = bz + iy * dvz;
+      const row = iy * W;
+      for (let ix = 0; ix < W; ix++) {
+        let x = rx + ix * dux + t0 * dwx;
+        let y = ry + ix * duy + t0 * dwy;
+        let z = rz + ix * duz + t0 * dwz;
+        let val = bg;
+        if (!(x < -0.5 || y < -0.5 || z < -0.5 || x > nx - 0.5 || y > ny - 0.5 || z > nz - 0.5)) {
+          if (x < 0) x = 0;
+          else if (x > nx - 1) x = nx - 1;
+          if (y < 0) y = 0;
+          else if (y > ny - 1) y = ny - 1;
+          if (z < 0) z = 0;
+          else if (z > nz - 1) z = nz - 1;
+          const x0 = x | 0, y0 = y | 0, z0 = z | 0;
+          const x1 = x0 + 1 < nx ? x0 + 1 : x0;
+          const y1 = y0 + 1 < ny ? y0 + 1 : y0;
+          const z1 = z0 + 1 < nz ? z0 + 1 : z0;
+          const fx = x - x0, fy = y - y0, fz = z - z0;
+          const i00 = z0 * nxy + y0 * nx;
+          const i01 = z0 * nxy + y1 * nx;
+          const i10 = z1 * nxy + y0 * nx;
+          const i11 = z1 * nxy + y1 * nx;
+          const c00 = data[i00 + x0] * (1 - fx) + data[i00 + x1] * fx;
+          const c01 = data[i01 + x0] * (1 - fx) + data[i01 + x1] * fx;
+          const c10 = data[i10 + x0] * (1 - fx) + data[i10 + x1] * fx;
+          const c11 = data[i11 + x0] * (1 - fx) + data[i11 + x1] * fx;
+          val = (c00 * (1 - fy) + c01 * fy) * (1 - fz) + (c10 * (1 - fy) + c11 * fy) * fz;
+        }
+        if (isInt) val = Math.round(val);
+        out[row + ix] = val;
+        if (val < mn) mn = val;
+        if (val > mx) mx = val;
       }
-      let val = cnt === 0 ? bg : mode === 'avg' ? acc / cnt : best;
-      if (isInt) val = Math.round(val);
-      out[iy * W + ix] = val;
-      if (val < mn) mn = val;
-      if (val > mx) mx = val;
+    }
+  } else {
+    for (let iy = 0; iy < H; iy++) {
+      const rx = bx + iy * dvx;
+      const ry = by + iy * dvy;
+      const rz = bz + iy * dvz;
+      const row = iy * W;
+      for (let ix = 0; ix < W; ix++) {
+        const px = rx + ix * dux;
+        const py = ry + ix * duy;
+        const pz = rz + ix * duz;
+        let acc = 0;
+        let cnt = 0;
+        let best = mode === 'mip' ? -Infinity : Infinity;
+        for (let s = 0; s < nsl; s++) {
+          const tt = t0 + s;
+          let x = px + tt * dwx;
+          let y = py + tt * dwy;
+          let z = pz + tt * dwz;
+          if (x < -0.5 || y < -0.5 || z < -0.5 || x > nx - 0.5 || y > ny - 0.5 || z > nz - 0.5) continue;
+          if (x < 0) x = 0;
+          else if (x > nx - 1) x = nx - 1;
+          if (y < 0) y = 0;
+          else if (y > ny - 1) y = ny - 1;
+          if (z < 0) z = 0;
+          else if (z > nz - 1) z = nz - 1;
+          const x0 = x | 0;
+          const y0 = y | 0;
+          const z0 = z | 0;
+          const x1 = x0 + 1 < nx ? x0 + 1 : x0;
+          const y1 = y0 + 1 < ny ? y0 + 1 : y0;
+          const z1 = z0 + 1 < nz ? z0 + 1 : z0;
+          const fx = x - x0;
+          const fy = y - y0;
+          const fz = z - z0;
+          const i00 = z0 * nxy + y0 * nx;
+          const i01 = z0 * nxy + y1 * nx;
+          const i10 = z1 * nxy + y0 * nx;
+          const i11 = z1 * nxy + y1 * nx;
+          const c00 = data[i00 + x0] * (1 - fx) + data[i00 + x1] * fx;
+          const c01 = data[i01 + x0] * (1 - fx) + data[i01 + x1] * fx;
+          const c10 = data[i10 + x0] * (1 - fx) + data[i10 + x1] * fx;
+          const c11 = data[i11 + x0] * (1 - fx) + data[i11 + x1] * fx;
+          const val = (c00 * (1 - fy) + c01 * fy) * (1 - fz) + (c10 * (1 - fy) + c11 * fy) * fz;
+          cnt++;
+          if (mode === 'avg') acc += val;
+          else if (mode === 'mip') {
+            if (val > best) best = val;
+          } else if (val < best) best = val;
+        }
+        let val = cnt === 0 ? bg : mode === 'avg' ? acc / cnt : best;
+        if (isInt) val = Math.round(val);
+        out[row + ix] = val;
+        if (val < mn) mn = val;
+        if (val > mx) mx = val;
+      }
     }
   }
 
