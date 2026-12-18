@@ -51,11 +51,16 @@ export async function buildVolume(series: Series, onProgress: (p: number) => voi
   if (Math.abs(total) < 1e-3) throw new Error('Slices do not have distinct positions');
   const sz = Math.abs(total) / (imgs.length - 1);
 
-  const frames: Frame[] = [];
-  for (let i = 0; i < imgs.length; i++) {
-    frames.push(await getFrame(imgs[i]));
-    onProgress((i + 1) / imgs.length);
-    if (i % 8 === 7) await new Promise((r) => setTimeout(r, 0));
+  // Start a small decode batch concurrently: encapsulated JPEG/JPEG-LS/J2K decoders
+  // can do asynchronous work, while a bounded batch prevents a whole-series memory spike.
+  const frames: Frame[] = new Array(imgs.length);
+  const decodeBatchSize = 4;
+  for (let start = 0; start < imgs.length; start += decodeBatchSize) {
+    const end = Math.min(imgs.length, start + decodeBatchSize);
+    const decoded = await Promise.all(imgs.slice(start, end).map((image) => getFrame(image)));
+    for (let offset = 0; offset < decoded.length; offset++) frames[start + offset] = decoded[offset];
+    onProgress(end / imgs.length);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
   }
   let lo = Infinity;
   let hi = -Infinity;
@@ -159,7 +164,44 @@ export function sliceFrame(v: Volume, plane: Plane, index: number, slab: Slab): 
   const mode = cnt === 1 ? 'avg' : slab.mode;
   let mn = Infinity;
   let mx = -Infinity;
-  for (let py = 0; py < H; py++) {
+
+  // The common single-slice path avoids per-pixel plane/slab branches. Copy contiguous
+  // axial and coronal rows in bulk; sagittal is strided, but still has no inner branches.
+  if (cnt === 1) {
+    if (plane === 'axial') {
+      const start = lo * rows * cols;
+      out.set(data.subarray(start, start + W * H));
+      for (let i = 0; i < out.length; i++) {
+        const value = out[i];
+        if (value < mn) mn = value;
+        if (value > mx) mx = value;
+      }
+    } else if (plane === 'coronal') {
+      for (let py = 0; py < H; py++) {
+        const zIdx = v.zSign === 1 ? py : depth - 1 - py;
+        const src = zIdx * rows * cols + lo * cols;
+        const dst = py * W;
+        out.set(data.subarray(src, src + W), dst);
+        for (let px = 0; px < W; px++) {
+          const value = out[dst + px];
+          if (value < mn) mn = value;
+          if (value > mx) mx = value;
+        }
+      }
+    } else {
+      for (let py = 0; py < H; py++) {
+        const zIdx = v.zSign === 1 ? py : depth - 1 - py;
+        const src = zIdx * rows * cols + lo;
+        const dst = py * W;
+        for (let px = 0; px < W; px++) {
+          const value = data[src + px * cols];
+          out[dst + px] = value;
+          if (value < mn) mn = value;
+          if (value > mx) mx = value;
+        }
+      }
+    }
+  } else for (let py = 0; py < H; py++) {
     const zIdx = v.zSign === 1 ? py : depth - 1 - py;
     for (let px = 0; px < W; px++) {
       let base: number;

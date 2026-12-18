@@ -14,19 +14,31 @@ export async function loadFiles(files: File[]): Promise<void> {
   st.setBusy({ text: `Reading ${candidates.length} file(s)…`, progress: 0 });
   const instances: Instance[] = [];
   let failed = 0;
-  for (let i = 0; i < candidates.length; i++) {
-    try {
-      const buf = await candidates[i].arrayBuffer();
-      const inst = parseDicom(buf, candidates[i].name);
-      if (inst) instances.push(inst);
-      else failed++;
-    } catch {
-      failed++;
+  // Overlap browser file reads in a small batch, but keep both memory and main-thread
+  // parse bursts bounded. DICOM parsing is synchronous; yield between batches to keep UI responsive.
+  const batchSize = 4;
+  for (let start = 0; start < candidates.length; start += batchSize) {
+    const batch = candidates.slice(start, start + batchSize);
+    const buffers = await Promise.all(batch.map(async (file) => {
+      try {
+        return await file.arrayBuffer();
+      } catch {
+        return null;
+      }
+    }));
+    for (let offset = 0; offset < batch.length; offset++) {
+      try {
+        const buffer = buffers[offset];
+        const inst = buffer ? parseDicom(buffer, batch[offset].name) : null;
+        if (inst) instances.push(inst);
+        else failed++;
+      } catch {
+        failed++;
+      }
     }
-    if (i % 10 === 9 || i === candidates.length - 1) {
-      useStore.getState().setBusy({ text: `Reading ${candidates.length} file(s)…`, progress: (i + 1) / candidates.length });
-      await tick();
-    }
+    const done = Math.min(candidates.length, start + batch.length);
+    useStore.getState().setBusy({ text: `Reading ${candidates.length} file(s)…`, progress: done / candidates.length });
+    await tick();
   }
   const s = useStore.getState();
   s.setBusy(null);
