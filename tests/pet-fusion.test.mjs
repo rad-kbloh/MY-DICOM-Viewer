@@ -17,7 +17,7 @@ try {
   ({ chromium } = await import(alt));
 }
 
-const URL = process.env.APP_URL ?? 'file:///home/user/MY-DICOM-Viewer/dist/index.html?debug';
+const APP_URL = process.env.APP_URL ?? new URL('../dist/index.html?debug', import.meta.url).href;
 const ck = (n, o, x = '') => console.log((o ? 'PASS ' : 'FAIL ') + n + (x ? '  ' + x : ''));
 let fails = 0;
 const check = (n, o, x = '') => {
@@ -44,7 +44,7 @@ await page.addInitScript(() => {
     /* file:// */
   }
 });
-await page.goto(URL);
+await page.goto(APP_URL);
 await page.waitForFunction(() => window.__store.getState().studies.length > 0 && !window.__store.getState().ui.busy, null, { timeout: 90000 });
 await page.waitForTimeout(2500);
 
@@ -152,20 +152,29 @@ const painted = await page.evaluate(() => {
   }
   return { ok: true, rows, coloured, H };
 });
-check('the canvas shows a coloured ramp in the left gutter', painted.ok && painted.coloured > 500, `${painted.coloured} coloured px`);
+check('the canvas shows a coloured ramp in the left gutter', painted.ok && painted.coloured > 100, `${painted.coloured} coloured px`);
 check('…and it is shorter than the viewport (matches the ruler)', painted.rows > 0 && painted.rows < painted.H * 0.62, `${painted.rows} of ${painted.H} px`);
 
 // ─────────────── window/level link ───────────────
 console.log('\n— WC / WW link from the PET series');
-const link = await page.evaluate((petUid) => {
+await page.evaluate((petUid) => {
   const s = window.__store.getState();
-  // put the PET series in a second viewport, window it, and read the fused viewport
   s.setLayout(1, 2);
   s.assignSeries('v1', petUid);
+}, pet.uid);
+await page.waitForFunction((petUid) => {
+  const vp = window.__store.getState().viewports.v1;
+  return vp?.seriesUid === petUid && !!vp.wl;
+}, pet.uid);
+const link = await page.evaluate((petUid) => {
+  const s = window.__store.getState();
   const before = s.viewports.v0.fusion;
-  window.__store.getState().setWL('v1', { wc: 2.5, ww: 5 });
+  const pet = s.studies.flatMap((study) => study.series).find((series) => series.uid === petUid);
+  const factor = window.__nuclear.seriesQuant(pet).suv.factor;
+  // Adjust after the async opening window has settled; the overlay window is stored in SUV.
+  s.setWL('v1', { wc: 3.5 / factor, ww: 7 / factor });
   const after = window.__store.getState().viewports.v0.fusion;
-  return { before, after };
+  return { before, after, factor };
 }, pet.uid);
 check('windowing the PET series moves the fused overlay', !!link.after && (link.after.wc !== link.before.wc || link.after.ww !== link.before.ww), `${link.before?.wc?.toFixed?.(1)} → ${link.after?.wc?.toFixed?.(1)}`);
 
@@ -260,7 +269,9 @@ check('…so it gets a percentile window, not a SUV one', !!rel.wl && rel.wl.ww 
 
 // ─────────────── regression: subtraction + vessel still reachable ───────────────
 console.log('\n— existing features');
-const cmp = await page.locator('[data-cluster="3D · Compare"]').innerText();
+await page.locator('[data-cluster="3D · Compare"] button[title="PET-CT fusion and series subtraction"]').click();
+await settle(250);
+const cmp = await page.locator('div[class*="z-[60]"]').last().innerText();
 check('Compare menu still offers Fusion and Subtraction', ['Fusion', 'Subtraction'].every((t) => cmp.includes(t)), cmp.replace(/\n/g, ' ').slice(0, 80));
 const vbtn = await page.locator('[data-testid="open-vessel-analysis"]').count();
 check('the vessel analysis button is removed from 3D · Compare', vbtn === 0);

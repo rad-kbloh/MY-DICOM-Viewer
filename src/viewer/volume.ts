@@ -31,25 +31,99 @@ export interface Volume {
   description: string;
 }
 
-export async function buildVolume(series: Series, onProgress: (p: number) => void): Promise<Volume> {
+export interface VolumeGeometry {
+  rowCos: V3;
+  colCos: V3;
+  normal: V3;
+  origin: V3;
+  sx: number;
+  sy: number;
+  sz: number;
+}
+
+function finiteVector(value: V3 | null): value is V3 {
+  return !!value && value.length === 3 && value.every(Number.isFinite);
+}
+
+function validOrientation(value: [V3, V3] | null): value is [V3, V3] {
+  return !!value && value.length === 2 && value.every(finiteVector);
+}
+
+function validPixelSpacing(value: [number, number] | null): value is [number, number] {
+  return !!value && value.length === 2 && value.every((spacing) => Number.isFinite(spacing) && spacing > 0);
+}
+
+/** Validate that the stack can be represented by the regular orthogonal grid used by MPR/VRT. */
+export function volumeGeometry(series: Series): VolumeGeometry {
   const imgs = series.images;
   if (imgs.length < 3) throw new Error('At least 3 slices are required for MPR');
   const f0 = imgs[0].inst;
-  if (!f0.orientation || !f0.position) throw new Error('Series has no image position/orientation information');
+  if (!validOrientation(f0.orientation) || !finiteVector(f0.position)) throw new Error('Series has no valid image position/orientation information');
+  if (!validPixelSpacing(f0.pixelSpacing)) {
+    throw new Error('Series has no valid pixel spacing; calibrated MPR requires positive row and column spacing');
+  }
+
   const { rows, cols } = f0;
-  for (const im of imgs) {
-    if (im.inst.rows !== rows || im.inst.cols !== cols) throw new Error('Slices have different dimensions');
-    if (!im.inst.position) throw new Error('Slice without image position');
-    if (im.inst.samples !== 1) throw new Error('MPR is only available for grayscale series');
+  if (!Number.isSafeInteger(rows) || rows < 1 || !Number.isSafeInteger(cols) || cols < 1 ||
+      !Number.isSafeInteger(rows * cols * imgs.length)) {
+    throw new Error('Series has invalid image dimensions for a calibrated volume');
   }
   const rowCos = f0.orientation[0];
   const colCos = f0.orientation[1];
+  if (!finiteVector(rowCos) || !finiteVector(colCos) ||
+      Math.abs(Math.hypot(...rowCos) - 1) > 0.001 || Math.abs(Math.hypot(...colCos) - 1) > 0.001 ||
+      Math.abs(dot(rowCos, colCos)) > 0.001) {
+    throw new Error('Invalid image orientation; row and column direction cosines must be unit and perpendicular');
+  }
   const normal = norm3(cross(rowCos, colCos));
-  const p0 = imgs[0].inst.position!;
-  const pN = imgs[imgs.length - 1].inst.position!;
-  const total = dot(sub(pN, p0), normal);
-  if (Math.abs(total) < 1e-3) throw new Error('Slices do not have distinct positions');
-  const sz = Math.abs(total) / (imgs.length - 1);
+  const origin = f0.position;
+  const frameOfReference = f0.frameOfReference;
+  const [rowSpacing, columnSpacing] = f0.pixelSpacing;
+
+  for (const image of imgs) {
+    const inst = image.inst;
+    if (inst.rows !== rows || inst.cols !== cols) throw new Error('Slices have different dimensions');
+    if (inst.samples !== 1) throw new Error('MPR is only available for grayscale series');
+    if (!finiteVector(inst.position) || !validOrientation(inst.orientation)) {
+      throw new Error('Series has no valid image position/orientation information');
+    }
+    if (!validPixelSpacing(inst.pixelSpacing)) {
+      throw new Error('Series has no valid pixel spacing; calibrated MPR requires positive row and column spacing');
+    }
+    if (inst.pixelSpacing.some((spacing, axis) => Math.abs(spacing - f0.pixelSpacing![axis]) > 0.001)) {
+      throw new Error('Slices have different pixel spacing');
+    }
+    if (inst.orientation.some((direction, axis) =>
+      Math.hypot(...sub(direction, f0.orientation![axis])) > 0.001)) {
+      throw new Error('Slices have different image orientations');
+    }
+    if (inst.frameOfReference !== frameOfReference) {
+      throw new Error('Slices have different Frame of Reference UIDs');
+    }
+  }
+
+  const projections = imgs.map(({ inst }) => dot(sub(inst.position!, origin), normal));
+  const step = (projections[projections.length - 1] - projections[0]) / (imgs.length - 1);
+  if (!Number.isFinite(step) || step < 1e-3) {
+    throw new Error('Slices do not have distinct, increasing positions; sort the series by patient position');
+  }
+  const positionTolerance = Math.max(0.05, step * 0.1);
+  for (let index = 0; index < imgs.length; index++) {
+    const expected = add(origin, mulS(normal, step * index));
+    if (Math.hypot(...sub(imgs[index].inst.position!, expected)) > positionTolerance) {
+      throw new Error('MPR requires a uniformly spaced, parallel stack without missing, repeated, or shifted slices');
+    }
+  }
+
+  return { rowCos, colCos, normal, origin, sx: columnSpacing, sy: rowSpacing, sz: step };
+}
+
+export async function buildVolume(series: Series, onProgress: (p: number) => void): Promise<Volume> {
+  const imgs = series.images;
+  const geometry = volumeGeometry(series);
+  const f0 = imgs[0].inst;
+  const { rows, cols } = f0;
+  const { rowCos, colCos, normal, origin, sx, sy, sz } = geometry;
 
   // Start a small decode batch concurrently: encapsulated JPEG/JPEG-LS/J2K decoders
   // can do asynchronous work, while a bounded batch prevents a whole-series memory spike.
@@ -84,14 +158,13 @@ export async function buildVolume(series: Series, onProgress: (p: number) => voi
     for (let i = 0; i < n; i++) data[o + i] = f.data[i] * s + b;
   }
   const win = f0.windows[0];
-  const sp = f0.pixelSpacing ?? [1, 1];
   return {
     seriesUid: series.uid,
     cols,
     rows,
     depth: frames.length,
-    sx: sp[1],
-    sy: sp[0],
+    sx,
+    sy,
     sz,
     data,
     min: lo,
@@ -99,7 +172,7 @@ export async function buildVolume(series: Series, onProgress: (p: number) => voi
     rowCos,
     colCos,
     normal,
-    origin: p0,
+    origin,
     zSign: normal[2] > 0.0 ? -1 : 1,
     frameOfRef: series.frameOfReference,
     unit: f0.unit,
