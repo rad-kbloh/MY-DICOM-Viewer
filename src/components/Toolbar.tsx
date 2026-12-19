@@ -97,7 +97,7 @@ function Cluster({ label, children, className = '' }: { label: string; children:
       aria-label={label}
       data-cluster={label}
       data-expanded={open ? 'true' : 'false'}
-      className={`flex max-w-full shrink-0 flex-col rounded-[3px] border border-[#3b424d] bg-[#2f353e] px-[2px] py-[3px] ${className}`}
+      className={`flex max-w-full shrink-0 flex-col rounded-[3px] border border-[#3b424d] bg-[#2f353e] px-[1px] py-[3px] ${className}`}
     >
       {open ? (
         <div className="flex flex-wrap items-stretch gap-y-[1px]">
@@ -166,7 +166,7 @@ function TBtn({
         onContext?.();
       }}
       className={`group relative flex shrink-0 flex-col items-center justify-center rounded-sm leading-none transition-colors disabled:opacity-35 ${
-        compact ? 'h-[40px] min-w-[34px] px-1' : 'h-[46px] min-w-[34px] gap-[3px] px-[2px] text-[10px]'
+        compact ? 'h-[40px] min-w-[34px] px-1' : 'h-[46px] min-w-[34px] gap-[3px] px-[1px] text-[10px]'
       } ${active ? 'bg-[#3d8bfd]/25 text-white shadow-[inset_0_-2px_0_#3d8bfd]' : 'text-gray-300 hover:bg-[#3a414c] hover:text-white'}`}
     >
       <Icon size={compact ? 20 : 19} strokeWidth={1.7} />
@@ -651,7 +651,7 @@ export default function Toolbar() {
     <div
       ref={barRef}
       data-compact={compact ? 'true' : 'false'}
-      className={`flex shrink-0 touch-manipulation select-none items-stretch gap-[3px] border-b border-black bg-[#262b32] px-1 py-[5px] ${compact ? 'flex-wrap' : 'flex-nowrap overflow-hidden'}`}
+      className={`flex shrink-0 touch-manipulation select-none items-stretch gap-[2px] border-b border-black bg-[#262b32] px-1 py-[5px] ${compact ? 'flex-wrap' : 'flex-nowrap overflow-hidden'}`}
     >
       {/* ───────────── FILE ───────────── */}
       <Cluster label="File">
