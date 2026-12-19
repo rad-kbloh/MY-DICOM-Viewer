@@ -208,48 +208,111 @@ export interface StowResult {
   failed: string[];
 }
 
+export const STOW_MAX_BATCH_BYTES = 32 * 1024 * 1024;
+export const STOW_MAX_BATCH_FILES = 40;
+
+export interface StowOptions {
+  /** Maximum encoded request size. An individual larger object is sent on its own. */
+  maxBatchBytes?: number;
+  /** Maximum number of DICOM objects in one request. */
+  maxBatchFiles?: number;
+}
+
+const STOW_BOUNDARY_PREFIX = 'webdicom-';
+const STOW_BOUNDARY_LENGTH = STOW_BOUNDARY_PREFIX.length + 32;
+
+function stowBoundary(): string {
+  const random = new Uint8Array(16);
+  crypto.getRandomValues(random);
+  return STOW_BOUNDARY_PREFIX + Array.from(random, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function stowBody(files: { name: string; bytes: Uint8Array }[], boundary: string): Blob {
+  const encoder = new TextEncoder();
+  const parts: BlobPart[] = [];
+  for (const file of files) {
+    parts.push(encoder.encode(`--${boundary}\r\nContent-Type: application/dicom\r\n\r\n`) as unknown as BlobPart);
+    parts.push(file.bytes as unknown as BlobPart);
+    parts.push(encoder.encode('\r\n') as unknown as BlobPart);
+  }
+  parts.push(encoder.encode(`--${boundary}--\r\n`) as unknown as BlobPart);
+  return new Blob(parts);
+}
+
+async function stowFailure(res: Response): Promise<string> {
+  try {
+    const payload = (await res.json()) as DicomJson | DicomJson[];
+    const dataset = Array.isArray(payload) ? payload[0] : payload;
+    const sequence = dataset?.['00081198']?.Value ?? [];
+    const failed = (sequence as DicomJson[]).map((item) => {
+      const sop = jstr(item, '00081155') || jstr(item, '00080018') || 'unknown SOP';
+      const reason = jstr(item, '00081197');
+      return reason ? `${sop} (reason ${reason})` : sop;
+    });
+    if (failed.length) return `Server rejected ${failed.length} object(s): ${failed.slice(0, 3).join(', ')}`;
+  } catch {
+    // The server may return an HTML or empty error response instead of DICOM JSON.
+  }
+  return `HTTP ${res.status} ${res.statusText}`;
+}
+
 export async function stowSend(
   cfg: DicomWebConfig,
   files: { name: string; bytes: Uint8Array }[],
-  onProgress?: (done: number, total: number) => void
+  onProgress: (done: number, total: number) => void = () => undefined,
+  options: StowOptions = {},
 ): Promise<StowResult> {
   const base = requireBase(cfg);
   if (!files.length) throw new Error('Nothing to send');
-  const boundary = 'webdicom-' + Math.random().toString(36).slice(2);
-  const enc = new TextEncoder();
-  const parts: Uint8Array[] = [];
-  for (const f of files) {
-    parts.push(enc.encode(`--${boundary}\r\nContent-Type: application/dicom\r\n\r\n`));
-    parts.push(f.bytes);
-    parts.push(enc.encode('\r\n'));
-    onProgress?.(files.indexOf(f), files.length);
-  }
-  parts.push(enc.encode(`--${boundary}--\r\n`));
-  const body = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let o = 0;
-  for (const p of parts) {
-    body.set(p, o);
-    o += p.length;
-  }
-  const h = headers(cfg, 'application/dicom+json');
-  h['Content-Type'] = `multipart/related; type="application/dicom"; boundary=${boundary}`;
-  let res: Response;
-  try {
-    res = await fetch(`${base}/studies`, { method: 'POST', headers: h, body: body as unknown as BodyInit });
-  } catch (e) {
-    return networkError(e);
-  }
-  const failed: string[] = [];
-  if (!res.ok) {
+  const maxBytes = Number.isFinite(options.maxBatchBytes)
+    ? Math.max(1, Math.floor(options.maxBatchBytes!))
+    : STOW_MAX_BATCH_BYTES;
+  const maxFiles = Number.isFinite(options.maxBatchFiles)
+    ? Math.max(1, Math.floor(options.maxBatchFiles!))
+    : STOW_MAX_BATCH_FILES;
+  const encoder = new TextEncoder();
+  const sizedBoundary = STOW_BOUNDARY_PREFIX + '0'.repeat(STOW_BOUNDARY_LENGTH - STOW_BOUNDARY_PREFIX.length);
+  const closingLength = encoder.encode(`--${sizedBoundary}--\r\n`).length;
+  const partHeaderLength = encoder.encode(`--${sizedBoundary}\r\nContent-Type: application/dicom\r\n\r\n`).length;
+  let batch: typeof files = [];
+  let batchBytes = closingLength;
+  let sent = 0;
+
+  const sendBatch = async (items: typeof files) => {
+    const boundary = stowBoundary();
+    const body = stowBody(items, boundary);
+    const requestHeaders = headers(cfg, 'application/dicom+json');
+    requestHeaders['Content-Type'] = `multipart/related; type="application/dicom"; boundary=${boundary}`;
+    let res: Response;
     try {
-      const json = (await res.json()) as DicomJson[];
-      const seq = (json[0]?.['00081198']?.Value ?? []) as DicomJson[];
-      for (const item of seq) failed.push(jstr(item, '00081199') || jstr(item, '00080018') || 'unknown SOP');
-    } catch {
-      failed.push(`HTTP ${res.status} ${res.statusText}`);
+      res = await fetch(`${base}/studies`, { method: 'POST', headers: requestHeaders, body });
+    } catch (e) {
+      try {
+        await networkError(e);
+      } catch (network) {
+        const prefix = sent ? `Sent ${sent} of ${files.length} object(s) before the network error. ` : '';
+        throw new Error(prefix + (network as Error).message);
+      }
     }
-    throw new Error(failed.length ? `Server rejected ${failed.length} object(s): ${failed.slice(0, 3).join(', ')}` : `Send failed: HTTP ${res.status} ${res.statusText}`);
+    if (!res!.ok) {
+      const detail = await stowFailure(res!);
+      const prefix = sent ? `Sent ${sent} of ${files.length} object(s) before this batch failed. ` : '';
+      throw new Error(`${prefix}Send failed: ${detail}`);
+    }
+    sent += items.length;
+    onProgress(sent, files.length);
+  };
+
+  for (const file of files) {
+    const partLength = partHeaderLength + file.bytes.byteLength + 2;
+    if (batch.length && (batch.length >= maxFiles || batchBytes + partLength > maxBytes)) {
+      await sendBatch(batch);
+      batch = [];
+      batchBytes = closingLength;
+    }
+    batch.push(file);
+    batchBytes += partLength;
   }
-  onProgress?.(files.length, files.length);
-  return { sent: files.length, failed };
+  if (batch.length) await sendBatch(batch);
+  return { sent, failed: [] };
 }

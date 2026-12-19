@@ -24,17 +24,15 @@ only so the file is easy to find and download.
 Only needed if you change the source:
 
 ```bash
-npm install      # first time only
-npm run build
-cp dist/index.html WebDICOM-Viewer.html   # refresh the download copy
-cp dist/index.html WebDICOM-Viewer         # refresh the extensionless legacy copy
+npm ci           # first time only, from the lockfile
+npm run build    # builds dist/index.html and synchronizes both root download copies
 ```
 
 Output:
 
 ```
-dist/index.html          2.18 MB  (613 KB gzipped)   ← build output
-WebDICOM-Viewer.html     2.18 MB                     ← identical copy for download
+dist/index.html          2.09 MB  (586 KB gzipped)   ← build output
+WebDICOM-Viewer.html     2.09 MB                     ← identical copy for download
 ```
 
 Or run `./build-package.sh`, which builds, refreshes the root copy and re-creates
@@ -46,7 +44,7 @@ self-contained file. Nothing else has to be configured. Verified properties:
 | check | result |
 | --- | --- |
 | external `<script src>` / `<link href>` | none — both inlined |
-| external network requests at runtime | **0** |
+| automatic network requests during offline viewing | **0**; Query / Retrieve / Send make requests only after you explicitly configure and use a DICOMweb server |
 | works when double-clicked (`file://`) | yes |
 | works served from a domain root | yes |
 | works served from a sub-path (`/a/b/index.html`) | yes |
@@ -74,17 +72,15 @@ location / { root /var/www/webdicom; try_files $uri /index.html; }
 docker run --rm -p 8080:80 -v "$PWD/dist:/usr/share/nginx/html:ro" nginx:alpine
 ```
 
-## 3. Distribute it
+## 3. Package and distribution rights
 
-* **Single file** — rename it, e.g. `WebDICOM-Viewer-1.0.html`, and send it.
-* **Archive** — `webdicom-viewer.zip` in this folder contains the viewer plus the
-  optional DIMSE bridge (`server/`) and this README.
-* **Intranet share / USB** — put the HTML on a file share; it runs from anywhere.
-* Rebuild after any source change; the file is deterministic (no CDN, no hash in the name).
+* `npm run build` updates `dist/index.html`, `WebDICOM-Viewer.html`, and the extensionless legacy copy together.
+* `./build-package.sh` also creates `webdicom-viewer.zip` with the viewer and optional DIMSE bridge.
+* Rebuild after any source change; the HTML is self-contained (no CDN or runtime asset hashes).
 
-Optional desktop wrapper: point **Electron** or **Tauri** at `dist/index.html` as the
-renderer entry to get a windowed app with a native file dialog. Everything else in this
-README still applies.
+**No `LICENSE` is included in this repository.** These packaging instructions describe how to build the files; they do not grant permission to redistribute or reuse the source or generated application. Obtain authorization from the applicable rights holder or add an approved license before redistributing it. An organization can still distribute a package under its own applicable authorization.
+
+Optional desktop wrapper: point **Electron** or **Tauri** at `dist/index.html` as the renderer entry to get a windowed app with a native file dialog. Everything else in this README still applies.
 
 ## 4. When you must serve it instead of double-clicking
 
@@ -93,14 +89,16 @@ README still applies.
 | viewing local DICOM, measurements, MPR, export PNG | works | works |
 | settings persistence (localStorage) | may be cleared on reload (opaque origin) | persists |
 | copy to clipboard | often denied by the browser | works |
-| Query / Send (DICOMweb) | server must allow `Origin: null` → `Access-Control-Allow-Origin: *` | normal CORS |
+| Query / Retrieve / Send (DICOMweb) | the selected server must allow `Origin: null` (shared by file/sandbox origins; the bridge additionally requires Basic Auth) | exact-origin CORS for the configured server |
 | HTTPS page → HTTP PACS | blocked as mixed content | n/a |
 
 So: double-click for offline reading, serve over `http://localhost` when you use
 **Query / Retrieve / Send** or want settings to stick.
 
-DICOMweb details, CORS headers and the DIMSE bridge are documented in
+DICOMweb details, CORS origins and the DIMSE bridge are documented in
 [`server/README.md`](server/README.md).
+
+**Network and privacy:** local file viewing, MPR/VRT, measurements, and exports do not automatically upload images. Query, Retrieve, and Send contact the DICOMweb URL only when you explicitly use those features. The configured server URL and optional authentication string are saved in this browser's settings; avoid saving long-lived credentials in a shared browser profile. The optional bridge temporarily caches retrieved DICOM files locally, prunes entries older than the configured retention period on its next activity (15 minutes by default), and removes the cache on normal process exit.
 
 ## Toolbar layout
 
@@ -326,30 +324,36 @@ Open **Centerline** from **3D · Compare** or press `Shift+C` with a CT series s
 
 This is an offline, image-based exploratory implementation. It is **not** the trained reinforcement-learning model described in the accompanying paper, has not been clinically validated, and is **not for diagnostic use**. HU thresholds, seed placement, partial volume, nearby branches, motion, and the scan boundary can affect the contour and path; verify all results against the source images. Exported metrics are estimates and not a diagnosis or treatment recommendation.
 
-## 5. Development
+## 5. Development and verification
 
 ```bash
-npm run dev      # hot-reload dev server
-npm run build    # package for distribution
-npm run preview  # serve the built file locally
+npm ci                         # install exactly the locked dependencies
+npm run dev                    # hot-reload dev server
+npm run build                  # build and synchronize all standalone HTML copies
+npm run preview                # serve the built file locally
+npm run typecheck              # strict TypeScript check
+npm test                       # typecheck + build + all JS/unit and Playwright browser suites
 
-node tests/viewer-algorithms.test.mjs # curved MPR, physical brush, VRT mask replacement and ray-picking
-node tests/centerline.test.mjs        # calibrated tracking, measurements, guided paths, closed loops and trimming
-node tests/centerline-ui.test.mjs     # browser workflow, synchronized views, exports and branch edits (Playwright)
-node tests/vrt.test.mjs              # VRT feature tests against dist/ (needs Playwright)
-node tests/dsa-oblique.test.mjs      # DSA, pixel shift and oblique MPR tests
-node tests/bone.test.mjs             # smart bone removal: synthetic volumes + UI on the demo CT
-node tests/vessel.test.mjs           # verify vessel analysis is not bundled into the viewer
+# Optional bridge safety tests (Python 3.10+):
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r server/requirements.txt
+npm run test:bridge
 ```
 
-Append `?debug` to the URL to expose `window.__store`, `window.__getFrame`, and the active VRT renderer
-(`window.__vrt`) in the console; append `?empty` to skip the built-in sample study.
+`npm test` includes calibrated centerline/geometry tests, DICOM load/export and anonymization,
+STOW-RS batching, volume sampling, and browser workflows for VRT, DSA/oblique MPR, bone removal,
+PET fusion, and centerline UI. Install Playwright's Chromium once with
+`npx playwright install chromium`; CI installs Chromium and runs the same checks automatically.
 
-The browser suites also need Playwright's Chromium binary (`npx playwright install chromium`). They default to the
-built `dist/index.html?debug`; set `APP_URL` to target a running debug-enabled app instead.
+Append `?debug` to a built/debug-enabled URL to expose `window.__store`, `window.__getFrame`, and the active VRT renderer
+(`window.__vrt`) in the console; append `?empty` to skip the built-in sample study. Browser suites default to
+`dist/index.html?debug`; set `APP_URL` to target a running debug-enabled app instead.
 
 ## 6. Scope
 
 Not a medical device, not for diagnostic use. The built-in sample is a synthetic
-phantom, and the viewer keeps every image in the browser — nothing is uploaded unless
-you explicitly use Query or Send.
+phantom, and the viewer keeps image data in the browser during local viewing. No image
+is sent to a PACS unless you explicitly use Query, Retrieve, or Send with a configured
+DICOMweb server. The optional DIMSE bridge is a separate local service; see its security
+and cache-retention notes in [`server/README.md`](server/README.md).

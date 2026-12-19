@@ -3,15 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-echo "── npm install (skipped when node_modules exists)"
-[ -d node_modules ] || npm install
+echo "── npm ci (skipped when node_modules exists)"
+[ -d node_modules ] || npm ci
 
-echo "── building"
+echo "── building and synchronizing standalone viewer copies"
 npm run build
-
-echo "── refreshing standalone viewer copies"
-cp dist/index.html WebDICOM-Viewer.html
-cp dist/index.html WebDICOM-Viewer
 
 echo "── packing webdicom-viewer.zip"
 rm -f webdicom-viewer.zip
@@ -24,6 +20,7 @@ files = [
     ('README.md', 'README.md'),
     ('server/README.md', 'server/README.md'),
     ('server/dicom_bridge.py', 'server/dicom_bridge.py'),
+    ('server/requirements.txt', 'server/requirements.txt'),
 ]
 with zipfile.ZipFile(os.path.join(root, 'webdicom-viewer.zip'), 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for src, arc in files:
@@ -32,7 +29,7 @@ with zipfile.ZipFile(os.path.join(root, 'webdicom-viewer.zip'), 'w', zipfile.ZIP
             z.write(p, arc)
             print(f'   + {arc}  ({os.path.getsize(p):,} bytes)')
         else:
-            print(f'   ! skipped missing {src}')
+            raise FileNotFoundError(f'missing required package file: {src}')
 PY
 
 echo

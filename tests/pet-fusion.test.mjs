@@ -17,7 +17,7 @@ try {
   ({ chromium } = await import(alt));
 }
 
-const URL = process.env.APP_URL ?? 'file:///home/user/MY-DICOM-Viewer/dist/index.html?debug';
+const URL = process.env.APP_URL ?? new URL('../dist/index.html?debug', import.meta.url).href;
 const ck = (n, o, x = '') => console.log((o ? 'PASS ' : 'FAIL ') + n + (x ? '  ' + x : ''));
 let fails = 0;
 const check = (n, o, x = '') => {
