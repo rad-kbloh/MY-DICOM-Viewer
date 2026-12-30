@@ -20,7 +20,8 @@
     "bench:volume": "node tests/volume-slice-performance.bench.mjs",
     "bench:oblique": "node tests/oblique-slice.test.mjs",
     "bench:dicom-load": "node tests/dicom-load-performance.bench.mjs",
-    "bench:dicom-decode": "node tests/dicom-decode-performance.bench.mjs"
+    "bench:dicom-decode": "node tests/dicom-decode-performance.bench.mjs",
+    "bench:browser": "node tests/browser-perf.bench.mjs"
   },
   "dependencies": {
     "@cornerstonejs/codec-charls": "^1.2.7",
